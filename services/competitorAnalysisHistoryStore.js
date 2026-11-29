@@ -41,6 +41,10 @@ async function platformRequest(path, options = {}) {
 }
 
 function normalizeInput(input) {
+  if (input && typeof input === "object" &&
+      typeof input.username === "string" && typeof input.profileUrl === "string") {
+    return { username: input.username.toLowerCase(), profileUrl: input.profileUrl };
+  }
   if (typeof input !== "string") return { username: "unknown", profileUrl: "https://www.instagram.com/" };
   const value = input.trim();
   let username = value.startsWith("@") ? value.slice(1) : value;
