@@ -234,10 +234,15 @@ app.post("/api/competitor-analysis", requireSupabaseUser, async (req, res, next)
 
     const result = await analyzeInstagramCompetitor(req.user.id, target.username);
     const { reels, ...profileData } = result;
+    const extractedReels = Array.isArray(reels) ? reels : [];
+    const extractionStatus = extractedReels.length > 0 ? "completed" : "partially_completed";
     await updateCompetitorAnalysisHistory(req.user.id, historyId, {
-      status: "completed",
+      status: extractionStatus,
       profile_data: profileData,
-      reels_data: Array.isArray(reels) ? reels : [],
+      reels_data: extractedReels,
+      error_message: extractedReels.length > 0
+        ? null
+        : "Profile details were retrieved, but no Reel items could be extracted. Instagram may have withheld the Reel grid or the extraction was incomplete.",
       completed_at: new Date().toISOString()
     });
     res.setHeader("Cache-Control", "no-store");
