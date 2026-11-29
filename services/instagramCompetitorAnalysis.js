@@ -49,6 +49,15 @@ function firstNumber(...values) {
   return null;
 }
 
+function parseInstagramCount(value) {
+  if (typeof value !== "string") return null;
+  const match = value.replace(/,/g, "").match(/([\d.]+)\s*([KMB])?/i);
+  if (!match) return null;
+  const multiplier = { K: 1e3, M: 1e6, B: 1e9 }[(match[2] || "").toUpperCase()] || 1;
+  const count = Number(match[1]) * multiplier;
+  return Number.isFinite(count) ? Math.round(count) : null;
+}
+
 function normalizeProfileData(raw, requestedUsername) {
   if (!raw || typeof raw !== "object") return null;
   const user = raw.user || raw;
@@ -136,6 +145,18 @@ async function readProfileFromPage(page, requestedUsername) {
     // Profile data and the Reel grid may hydrate separately on Instagram.
     // Capture visible Reel links independently so an empty GraphQL timeline
     // does not prevent the DOM fallback from contributing Reel shortcodes.
+    // The locally verified workflow reads the follower count from the
+    // rendered profile header, which is often available when embedded JSON
+    // omits edge_followed_by.
+    const headerText = document.querySelector("header")?.innerText || "";
+    const followerMatch = headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
+    const renderedFollowerCount = followerMatch ? (() => {
+      const match = followerMatch[1].replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
+      if (!match) return null;
+      const multiplier = { K: 1e3, M: 1e6, B: 1e9 }[(match[2] || "").toUpperCase()] || 1;
+      return Math.round(Number(match[1]) * multiplier);
+    })() : null;
+
     const domReelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
       .map(anchor => {
         const match = anchor.getAttribute("href")?.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
@@ -183,8 +204,8 @@ async function readProfileFromPage(page, requestedUsername) {
           profile_pic_url_hd: user.profile_pic_url_hd,
           is_private: user.is_private,
           is_verified: user.is_verified,
-          follower_count: user.follower_count,
-          followers_count: user.followers_count,
+          follower_count: user.follower_count ?? renderedFollowerCount,
+          followers_count: user.followers_count ?? renderedFollowerCount,
           edge_followed_by: user.edge_followed_by,
           following_count: user.following_count,
           edge_follow: user.edge_follow,
@@ -219,8 +240,8 @@ async function readProfileFromPage(page, requestedUsername) {
           profile_pic_url_hd: null,
           is_private: null,
           is_verified: null,
-          follower_count: parseCount(followersMatch?.[1]),
-          followers_count: null,
+          follower_count: parseCount(followersMatch?.[1]) ?? renderedFollowerCount,
+          followers_count: renderedFollowerCount,
           edge_followed_by: null,
           following_count: null,
           edge_follow: null,
@@ -232,6 +253,45 @@ async function readProfileFromPage(page, requestedUsername) {
     }
     return null;
   }, requestedUsername);
+}
+
+
+async function readLatestTwoReelsFromProfile(page, profileUrl) {
+  const reelsUrl = new URL("reels/", profileUrl).toString();
+  await page.goto(reelsUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+  await page.waitForTimeout(1400);
+  await page.locator('a[href*="/reel/"]').first()
+    .waitFor({ state: "attached", timeout: 3500 }).catch(() => {});
+  const links = await page.locator('a[href*="/reel/"]').evaluateAll(anchors =>
+    anchors.map(anchor => {
+      const href = anchor.href || anchor.getAttribute("href") || "";
+      const match = href.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
+      return match ? { shortcode: match[1], url: "https://www.instagram.com/reel/" + match[1] + "/" } : null;
+    }).filter(Boolean)
+  );
+  const unique = [...new Map(links.map(item => [item.shortcode, item])).values()].slice(0, MAX_REELS);
+
+  // Match the locally tested script: open each of the two newest Reel links
+  // and read the text surrounding Instagram's View Count Icon.
+  for (const reel of unique) {
+    try {
+      await page.goto(reel.url, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+      await page.locator('svg[aria-label="View Count Icon"]').first()
+        .waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
+      const countText = await page.locator('svg[aria-label="View Count Icon"]').first().evaluate(svg => {
+        let node = svg;
+        for (let depth = 0; node && depth < 6; depth += 1, node = node.parentElement) {
+          const text = (node.innerText || node.textContent || "").replace(/View Count Icon/gi, "").trim();
+          if (/[0-9,.]+\s*[KMB]?/i.test(text)) return text;
+        }
+        return "";
+      }).catch(() => "");
+      reel.view_count = parseInstagramCount(countText);
+    } catch {
+      reel.view_count = null;
+    }
+  }
+  return unique;
 }
 
 async function analyzeInstagramCompetitor(userId, input) {
@@ -285,17 +345,31 @@ async function analyzeInstagramCompetitor(userId, input) {
     await page.waitForTimeout(1800);
     await page.locator('a[href*="/reel/"]').first()
       .waitFor({ state: "attached", timeout: 2500 }).catch(() => {});
+    // Step 1: read the profile header and follower count before opening Reels.
     const raw = await readProfileFromPage(page, target.username);
     const analysis = normalizeProfileData(raw, target.username);
     if (!analysis) {
       throw createHttpError(422, "INSTAGRAM_PROFILE_DATA_UNAVAILABLE", "Instagram did not provide profile details. The account may be private, unavailable, or temporarily restricted.");
     }
 
+    // Step 2: visit the Reels tab, select the newest two links, then open each
+    // Reel to read its visible View Count Icon, matching the verified local script.
+    const latestReels = await readLatestTwoReelsFromProfile(page, target.profileUrl);
+    const enrichedReels = latestReels.map((reel, index) => {
+      const embedded = analysis.reels.find(item => item.shortcode === reel.shortcode);
+      return {
+        ...(embedded || {}),
+        ...reel,
+        url: reel.url,
+        viewCount: reel.view_count ?? embedded?.viewCount ?? null
+      };
+    });
+
     return {
       profileUrl: target.profileUrl,
       analyzedAt: new Date().toISOString(),
       ...analysis,
-      reels: analysis.reels.slice(0, MAX_REELS)
+      reels: enrichedReels.slice(0, MAX_REELS)
     };
   } catch (error) {
     if (error.status) throw error;
@@ -312,5 +386,6 @@ async function analyzeInstagramCompetitor(userId, input) {
 module.exports = {
   analyzeInstagramCompetitor,
   normalizeInstagramProfileInput,
-  normalizeProfileData
+  normalizeProfileData,
+  parseInstagramCount
 };

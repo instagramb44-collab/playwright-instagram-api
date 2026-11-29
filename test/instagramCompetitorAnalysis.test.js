@@ -2,7 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   normalizeInstagramProfileInput,
-  normalizeProfileData
+  normalizeProfileData,
+  parseInstagramCount
 } = require("../services/instagramCompetitorAnalysis");
 
 test("accepts Instagram usernames and normalizes case", () => {
@@ -67,4 +68,12 @@ test("does not invent unavailable metrics", () => {
 
 test("rejects profile data for a different username", () => {
   assert.equal(normalizeProfileData({ user: { username: "someone-else" }, reels: [] }, "creator"), null);
+});
+
+test("parses Instagram abbreviated Reel view counts", () => {
+  assert.equal(parseInstagramCount("25.1K"), 25100);
+  assert.equal(parseInstagramCount("1.2M views"), 1200000);
+  assert.equal(parseInstagramCount("1,234"), 1234);
+  assert.equal(parseInstagramCount(""), null);
+  assert.equal(parseInstagramCount(null), null);
 });
