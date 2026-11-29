@@ -65,3 +65,33 @@ test("history reads are owner-filtered and limit is capped", async () => {
     global.fetch = originalFetch;
   }
 });
+
+test("detail reads require both the requested record ID and authenticated owner ID", async () => {
+  const originalFetch = global.fetch;
+  let requestUrl;
+  global.fetch = async (url) => {
+    requestUrl = new URL(url);
+    return new Response(JSON.stringify([{ id: "history-1", user_id: "user-123", reels_data: [] }]), { status: 200 });
+  };
+  try {
+    const { fetchCompetitorAnalysisById } = require("../services/competitorAnalysisHistoryStore");
+    const row = await fetchCompetitorAnalysisById("user-123", "history-1");
+    assert.equal(row.id, "history-1");
+    assert.equal(requestUrl.searchParams.get("id"), "eq.history-1");
+    assert.equal(requestUrl.searchParams.get("user_id"), "eq.user-123");
+    assert.equal(requestUrl.searchParams.get("limit"), "1");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("detail lookup returns null for a record not owned by the authenticated user", async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response("[]", { status: 200 });
+  try {
+    const { fetchCompetitorAnalysisById } = require("../services/competitorAnalysisHistoryStore");
+    assert.equal(await fetchCompetitorAnalysisById("other-user", "history-1"), null);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
