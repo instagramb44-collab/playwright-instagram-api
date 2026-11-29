@@ -98,3 +98,12 @@ This endpoint performs one Reel lookup per request. It does not yet provide like
 - `GET /api/jobs/:jobId/results`
 
 These endpoints require Platform Supabase authentication and enforce per-user access to in-memory jobs. Jobs are not yet persistent across server restarts.
+
+## Competitor Analysis API
+
+- `POST /api/competitor-analysis` — analyzes one Instagram profile using the signed-in user's saved Instagram browser session.
+- Request body accepts `{ "username": "creator" }`, `{ "username": "@creator" }`, or `{ "profileUrl": "https://www.instagram.com/creator/" }`.
+- Requires a Platform Supabase bearer token and a connected Instagram account.
+- Returns public profile fields when available and up to two recent video/Reel URLs with view, like, and comment counts when Instagram exposes those fields.
+- Unavailable metrics are returned as `null`; the API does not invent counts. Private, restricted, challenged, or unavailable profiles may not expose data.
+- Requests use the shared Chromium capacity limit and return HTTP 429 when no browser slot is available.

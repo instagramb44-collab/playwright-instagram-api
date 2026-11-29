@@ -4,6 +4,12 @@ const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
+const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
+const {
+  createCompetitorAnalysisHistory,
+  updateCompetitorAnalysisHistory,
+  fetchCompetitorAnalysisHistory
+} = require("./services/competitorAnalysisHistoryStore");
 const { loadStorageState } = require("./services/instagramConnectionStore");
 const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./services/creatorLookupHistoryStore");
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
@@ -23,6 +29,7 @@ const ALLOWED_ORIGINS = new Set([
   "https://reeldata-platform65.vercel.app",
   "https://reeldata-platform-9ug5.vercel.app",
   "https://reeldata-platform6544.vercel.app",
+  "https://reeldata-platform-6olvqsrwn-instagramb44-8528.vercel.app",
   "http://localhost:5173"
 ]);
 
@@ -198,6 +205,65 @@ app.post("/api/instagram/reel/profile", requireSupabaseUser, async (req, res, ne
       shortcode: parsed.shortcode,
       creator
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+
+// Analyze a public Instagram competitor profile using the signed-in user's
+// saved Instagram browser session. Persist each run under the verified Platform user.
+app.post("/api/competitor-analysis", requireSupabaseUser, async (req, res, next) => {
+  let historyId;
+  try {
+    const input = req.body?.username ?? req.body?.profileUrl ?? req.body?.url;
+    const target = normalizeInstagramProfileInput(input);
+    if (!target) {
+      const validationError = new Error("Enter a valid Instagram username or profile URL.");
+      validationError.status = 400;
+      validationError.code = "INVALID_INSTAGRAM_PROFILE";
+      throw validationError;
+    }
+    const history = await createCompetitorAnalysisHistory(req.user.id, target);
+    historyId = history.id;
+    await updateCompetitorAnalysisHistory(req.user.id, historyId, {
+      status: "processing",
+      started_at: new Date().toISOString()
+    });
+
+    const result = await analyzeInstagramCompetitor(req.user.id, target.username);
+    const { reels, ...profileData } = result;
+    await updateCompetitorAnalysisHistory(req.user.id, historyId, {
+      status: "completed",
+      profile_data: profileData,
+      reels_data: Array.isArray(reels) ? reels : [],
+      completed_at: new Date().toISOString()
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ ...result, analysisId: historyId });
+  } catch (error) {
+    if (historyId) {
+      await updateCompetitorAnalysisHistory(req.user.id, historyId, {
+        status: "failed",
+        error_message: (error.message || "Competitor analysis failed.").slice(0, 500),
+        completed_at: new Date().toISOString()
+      }).catch((historyError) => {
+        console.error("[Competitor Analysis] Failed to update history status:", historyError.message);
+      });
+    }
+    return next(error);
+  }
+});
+
+app.get("/api/competitor-analysis/history", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, 100)
+      : 50;
+    const items = await fetchCompetitorAnalysisHistory(req.user.id, limit);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ items });
   } catch (error) {
     return next(error);
   }

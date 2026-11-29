@@ -1,0 +1,115 @@
+const PLATFORM_SUPABASE_URL = process.env.PLATFORM_SUPABASE_URL;
+const PLATFORM_SUPABASE_SECRET_KEY = process.env.PLATFORM_SUPABASE_SECRET_KEY;
+
+function getConfig() {
+  if (!PLATFORM_SUPABASE_URL || !PLATFORM_SUPABASE_SECRET_KEY) {
+    const error = new Error("Platform Supabase server secret is not configured.");
+    error.status = 503;
+    throw error;
+  }
+  return {
+    url: PLATFORM_SUPABASE_URL.replace(/\/$/, ""),
+    key: PLATFORM_SUPABASE_SECRET_KEY
+  };
+}
+
+async function platformRequest(path, options = {}) {
+  const config = getConfig();
+  const response = await fetch(config.url + "/rest/v1/" + path, {
+    ...options,
+    headers: {
+      apikey: config.key,
+      Authorization: "Bearer " + config.key,
+      "Content-Type": "application/json",
+      ...(options.headers || {})
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    console.error("[Competitor Analysis History] Platform database request failed", {
+      status: response.status,
+      detail: detail.slice(0, 300)
+    });
+    const error = new Error("Unable to save or load competitor analysis history.");
+    error.status = 502;
+    throw error;
+  }
+  const body = await response.text();
+  if (!body.trim()) return [];
+  return JSON.parse(body);
+}
+
+function normalizeInput(input) {
+  if (input && typeof input === "object" &&
+      typeof input.username === "string" && typeof input.profileUrl === "string") {
+    return { username: input.username.toLowerCase(), profileUrl: input.profileUrl };
+  }
+  if (typeof input !== "string") return { username: "unknown", profileUrl: "https://www.instagram.com/" };
+  const value = input.trim();
+  let username = value.startsWith("@") ? value.slice(1) : value;
+  if (/^https:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      username = url.pathname.split("/").filter(Boolean)[0] || "unknown";
+    } catch {
+      username = "unknown";
+    }
+  }
+  username = String(username || "unknown").toLowerCase().slice(0, 30);
+  return {
+    username,
+    profileUrl: "https://www.instagram.com/" + encodeURIComponent(username) + "/"
+  };
+}
+
+async function createCompetitorAnalysisHistory(userId, input) {
+  if (!userId) throw new Error("Verified Platform user ID is required.");
+  const target = normalizeInput(input);
+  const rows = await platformRequest("competitor_analysis_history?select=id", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify([{
+      user_id: userId,
+      target_username: target.username,
+      profile_url: target.profileUrl
+    }])
+  });
+  if (!Array.isArray(rows) || !rows[0]?.id) {
+    const error = new Error("Unable to create competitor analysis history record.");
+    error.status = 502;
+    throw error;
+  }
+  return rows[0];
+}
+
+async function updateCompetitorAnalysisHistory(userId, historyId, patch) {
+  if (!userId || !historyId) throw new Error("Verified user and history IDs are required.");
+  const query = new URLSearchParams({
+    id: "eq." + historyId,
+    user_id: "eq." + userId
+  });
+  await platformRequest("competitor_analysis_history?" + query.toString(), {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() })
+  });
+}
+
+async function fetchCompetitorAnalysisHistory(userId, limit = 50) {
+  if (!userId) throw new Error("Verified Platform user ID is required.");
+  const safeLimit = Number.isInteger(limit) ? Math.min(100, Math.max(1, limit)) : 50;
+  const query = new URLSearchParams({
+    select: "id,target_username,profile_url,status,profile_data,reels_data,error_message,created_at,started_at,completed_at,updated_at",
+    user_id: "eq." + userId,
+    order: "created_at.desc",
+    limit: String(safeLimit)
+  });
+  return platformRequest("competitor_analysis_history?" + query.toString(), { method: "GET" });
+}
+
+module.exports = {
+  createCompetitorAnalysisHistory,
+  updateCompetitorAnalysisHistory,
+  fetchCompetitorAnalysisHistory
+};
