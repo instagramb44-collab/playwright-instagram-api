@@ -4,7 +4,7 @@ const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
-const { analyzeInstagramCompetitor } = require("./services/instagramCompetitorAnalysis");
+const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
 const {
   createCompetitorAnalysisHistory,
   updateCompetitorAnalysisHistory,
@@ -216,14 +216,21 @@ app.post("/api/competitor-analysis", requireSupabaseUser, async (req, res, next)
   let historyId;
   try {
     const input = req.body?.username ?? req.body?.profileUrl ?? req.body?.url;
-    const history = await createCompetitorAnalysisHistory(req.user.id, input);
+    const target = normalizeInstagramProfileInput(input);
+    if (!target) {
+      const validationError = new Error("Enter a valid Instagram username or profile URL.");
+      validationError.status = 400;
+      validationError.code = "INVALID_INSTAGRAM_PROFILE";
+      throw validationError;
+    }
+    const history = await createCompetitorAnalysisHistory(req.user.id, target);
     historyId = history.id;
     await updateCompetitorAnalysisHistory(req.user.id, historyId, {
       status: "processing",
       started_at: new Date().toISOString()
     });
 
-    const result = await analyzeInstagramCompetitor(req.user.id, input);
+    const result = await analyzeInstagramCompetitor(req.user.id, target.username);
     const { reels, ...profileData } = result;
     await updateCompetitorAnalysisHistory(req.user.id, historyId, {
       status: "completed",
