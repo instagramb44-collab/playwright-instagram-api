@@ -165,7 +165,8 @@ async function readProfileFromPage(page, requestedUsername) {
             item.caption?.text ?? item.caption,
           taken_at_timestamp: item.taken_at_timestamp,
           thumbnail_url: item.display_url || item.thumbnail_src
-        }));      const knownShortcodes = new Set(reelItems.map(item => item.shortcode));
+        }));
+      const knownShortcodes = new Set(reelItems.map(item => item.shortcode));
       for (const item of uniqueDomReels) {
         if (reelItems.length >= 2) break;
         if (!knownShortcodes.has(item.shortcode)) {
