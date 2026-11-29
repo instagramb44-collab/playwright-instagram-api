@@ -29,6 +29,7 @@ const ALLOWED_ORIGINS = new Set([
   "https://reeldata-platform65.vercel.app",
   "https://reeldata-platform-9ug5.vercel.app",
   "https://reeldata-platform6544.vercel.app",
+  "https://reeldata-platform-6olvqsrwn-instagramb44-8528.vercel.app",
   "http://localhost:5173"
 ]);
 
