@@ -256,20 +256,36 @@ async function readProfileFromPage(page, requestedUsername) {
 }
 
 
-async function readLatestTwoReelsFromProfile(page, profileUrl) {
+async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []) {
   const reelsUrl = new URL("reels/", profileUrl).toString();
-  await page.goto(reelsUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
-  await page.waitForTimeout(1400);
-  await page.locator('a[href*="/reel/"]').first()
-    .waitFor({ state: "attached", timeout: 3500 }).catch(() => {});
-  const links = await page.locator('a[href*="/reel/"]').evaluateAll(anchors =>
-    anchors.map(anchor => {
-      const href = anchor.href || anchor.getAttribute("href") || "";
-      const match = href.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
-      return match ? { shortcode: match[1], url: "https://www.instagram.com/reel/" + match[1] + "/" } : null;
-    }).filter(Boolean)
-  );
-  const unique = [...new Map(links.map(item => [item.shortcode, item])).values()].slice(0, MAX_REELS);
+  let gridLinks = [];
+
+  // Instagram sometimes hydrates the profile header but withholds the separate
+  // /reels/ grid. Keep the profile-page Reel links as a fallback instead of
+  // returning an empty result in that case.
+  try {
+    await page.goto(reelsUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+    await page.waitForTimeout(1400);
+    await page.locator('a[href*="/reel/"]').first()
+      .waitFor({ state: "attached", timeout: 3500 }).catch(() => {});
+    gridLinks = await page.locator('a[href*="/reel/"]').evaluateAll(anchors =>
+      anchors.map(anchor => {
+        const href = anchor.href || anchor.getAttribute("href") || "";
+        const match = href.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
+        return match ? { shortcode: match[1], url: "https://www.instagram.com/reel/" + match[1] + "/" } : null;
+      }).filter(Boolean)
+    );
+  } catch {
+    // Continue with links already extracted from the profile page.
+  }
+
+  const fallbackLinks = Array.isArray(profileReels)
+    ? profileReels
+        .filter(item => item && typeof item.shortcode === "string" && /^[A-Za-z0-9_-]+$/.test(item.shortcode))
+        .map(item => ({ ...item, url: "https://www.instagram.com/reel/" + item.shortcode + "/" }))
+    : [];
+  const unique = [...new Map([...gridLinks, ...fallbackLinks].map(item => [item.shortcode, item])).values()]
+    .slice(0, MAX_REELS);
 
   // Match the locally tested script: open each of the two newest Reel links
   // and read the text surrounding Instagram's View Count Icon.
@@ -354,7 +370,7 @@ async function analyzeInstagramCompetitor(userId, input) {
 
     // Step 2: visit the Reels tab, select the newest two links, then open each
     // Reel to read its visible View Count Icon, matching the verified local script.
-    const latestReels = await readLatestTwoReelsFromProfile(page, target.profileUrl);
+    const latestReels = await readLatestTwoReelsFromProfile(page, target.profileUrl, analysis.reels);
     const enrichedReels = latestReels.map((reel, index) => {
       const embedded = analysis.reels.find(item => item.shortcode === reel.shortcode);
       return {
