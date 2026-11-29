@@ -108,8 +108,21 @@ async function fetchCompetitorAnalysisHistory(userId, limit = 50) {
   return platformRequest("competitor_analysis_history?" + query.toString(), { method: "GET" });
 }
 
+async function fetchCompetitorAnalysisById(userId, historyId) {
+  if (!userId || !historyId) throw new Error("Verified user and history IDs are required.");
+  const query = new URLSearchParams({
+    select: "id,user_id,target_username,profile_url,status,profile_data,reels_data,error_message,created_at,started_at,completed_at,updated_at",
+    id: "eq." + historyId,
+    user_id: "eq." + userId,
+    limit: "1"
+  });
+  const rows = await platformRequest("competitor_analysis_history?" + query.toString(), { method: "GET" });
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+
 module.exports = {
   createCompetitorAnalysisHistory,
   updateCompetitorAnalysisHistory,
-  fetchCompetitorAnalysisHistory
+  fetchCompetitorAnalysisHistory,
+  fetchCompetitorAnalysisById
 };
