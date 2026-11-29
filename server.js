@@ -4,6 +4,7 @@ const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
+const { analyzeInstagramCompetitor } = require("./services/instagramCompetitorAnalysis");
 const { loadStorageState } = require("./services/instagramConnectionStore");
 const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./services/creatorLookupHistoryStore");
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
@@ -198,6 +199,20 @@ app.post("/api/instagram/reel/profile", requireSupabaseUser, async (req, res, ne
       shortcode: parsed.shortcode,
       creator
     });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+
+// Analyze a public Instagram competitor profile using the signed-in user's
+// saved Instagram browser session. No client-supplied user ID is accepted.
+app.post("/api/competitor-analysis", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const input = req.body?.username ?? req.body?.profileUrl ?? req.body?.url;
+    const result = await analyzeInstagramCompetitor(req.user.id, input);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(result);
   } catch (error) {
     return next(error);
   }
