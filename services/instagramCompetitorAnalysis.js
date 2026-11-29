@@ -138,7 +138,7 @@ async function readProfileFromPage(page, requestedUsername) {
     // does not prevent the DOM fallback from contributing Reel shortcodes.
     const domReelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
       .map(anchor => {
-        const match = anchor.getAttribute("href")?.match(/\\/reel\\/([A-Za-z0-9_-]+)\\/?/);
+        const match = anchor.getAttribute("href")?.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
         return match ? { shortcode: match[1] } : null;
       })
       .filter(Boolean);
