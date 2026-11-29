@@ -8,7 +8,8 @@ const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("
 const {
   createCompetitorAnalysisHistory,
   updateCompetitorAnalysisHistory,
-  fetchCompetitorAnalysisHistory
+  fetchCompetitorAnalysisHistory,
+  fetchCompetitorAnalysisById
 } = require("./services/competitorAnalysisHistoryStore");
 const { loadStorageState } = require("./services/instagramConnectionStore");
 const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./services/creatorLookupHistoryStore");
@@ -268,6 +269,49 @@ app.get("/api/competitor-analysis/history", requireSupabaseUser, async (req, res
     return next(error);
   }
 });
+
+
+// Return one saved analysis only when it belongs to the authenticated Platform user.
+// Keep this before other parameterized competitor routes.
+async function handleCompetitorAnalysisDetail(req, res, next) {
+  try {
+    const item = await fetchCompetitorAnalysisById(req.user.id, req.params.analysisId);
+    if (!item) return res.status(404).json({ error: "Competitor analysis not found." });
+    const profileData = item.profile_data && typeof item.profile_data === "object"
+      ? item.profile_data
+      : null;
+    const reels = Array.isArray(item.reels_data) ? item.reels_data : [];
+    const payload = {
+      id: item.id,
+      analysisId: item.id,
+      userId: item.user_id,
+      targetUsername: item.target_username,
+      targetProfileUrl: item.profile_url,
+      status: item.status,
+      createdAt: item.created_at,
+      updatedAt: item.updated_at,
+      startedAt: item.started_at,
+      completedAt: item.completed_at,
+      errorMessage: item.error_message,
+      warningMessage: item.status === "partially_completed" ? item.error_message : null,
+      profile: profileData ? {
+        ...profileData,
+        username: profileData.username || item.target_username,
+        profileUrl: profileData.profileUrl || item.profile_url
+      } : null,
+      reels,
+      reelsCount: reels.length
+    };
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(payload);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+app.get("/api/competitor-analysis/:analysisId", requireSupabaseUser, handleCompetitorAnalysisDetail);
+// Backward-compatible plural alias used by older frontend builds.
+app.get("/api/competitor-analyses/:analysisId", requireSupabaseUser, handleCompetitorAnalysisDetail);
 
 // History is server-only and scoped to the verified Platform Supabase user.
 app.get("/api/creator-lookups/history", requireSupabaseUser, async (req, res, next) => {
