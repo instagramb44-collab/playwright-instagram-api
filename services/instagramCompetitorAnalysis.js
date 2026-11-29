@@ -265,7 +265,7 @@ async function readLatestTwoReelsFromProfile(page, profileUrl) {
   const links = await page.locator('a[href*="/reel/"]').evaluateAll(anchors =>
     anchors.map(anchor => {
       const href = anchor.href || anchor.getAttribute("href") || "";
-      const match = href.match(/\\/reel\\/([A-Za-z0-9_-]+)\\/?/);
+      const match = href.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
       return match ? { shortcode: match[1], url: "https://www.instagram.com/reel/" + match[1] + "/" } : null;
     }).filter(Boolean)
   );
@@ -282,7 +282,7 @@ async function readLatestTwoReelsFromProfile(page, profileUrl) {
         let node = svg;
         for (let depth = 0; node && depth < 6; depth += 1, node = node.parentElement) {
           const text = (node.innerText || node.textContent || "").replace(/View Count Icon/gi, "").trim();
-          if (/[\\d,.]+\\s*[KMB]?/i.test(text)) return text;
+          if (/[0-9,.]+\s*[KMB]?/i.test(text)) return text;
         }
         return "";
       }).catch(() => "");
