@@ -149,9 +149,9 @@ async function readProfileFromPage(page, requestedUsername) {
     // rendered profile header, which is often available when embedded JSON
     // omits edge_followed_by.
     const headerText = document.querySelector("header")?.innerText || "";
-    const followerMatch = headerText.match(/([\\d,.]+\\s*[KMB]?)\\s+followers?/i);
+    const followerMatch = headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
     const renderedFollowerCount = followerMatch ? (() => {
-      const match = followerMatch[1].replace(/,/g, "").match(/^([\\d.]+)\\s*([KMB])?$/i);
+      const match = followerMatch[1].replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
       if (!match) return null;
       const multiplier = { K: 1e3, M: 1e6, B: 1e9 }[(match[2] || "").toUpperCase()] || 1;
       return Math.round(Number(match[1]) * multiplier);
