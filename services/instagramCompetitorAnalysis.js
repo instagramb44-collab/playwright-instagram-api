@@ -133,6 +133,17 @@ async function readProfileFromPage(page, requestedUsername) {
     }
     for (const source of sources) walk(source);
 
+    // Profile data and the Reel grid may hydrate separately on Instagram.
+    // Capture visible Reel links independently so an empty GraphQL timeline
+    // does not prevent the DOM fallback from contributing Reel shortcodes.
+    const domReelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
+      .map(anchor => {
+        const match = anchor.getAttribute("href")?.match(/\\/reel\\/([A-Za-z0-9_-]+)\\/?/);
+        return match ? { shortcode: match[1] } : null;
+      })
+      .filter(Boolean);
+    const uniqueDomReels = [...new Map(domReelLinks.map(item => [item.shortcode, item])).values()];
+
     candidates.sort((a, b) => b.score - a.score);
     if (candidates.length) {
       const selected = candidates[0];
@@ -154,7 +165,14 @@ async function readProfileFromPage(page, requestedUsername) {
             item.caption?.text ?? item.caption,
           taken_at_timestamp: item.taken_at_timestamp,
           thumbnail_url: item.display_url || item.thumbnail_src
-        }));
+        }));      const knownShortcodes = new Set(reelItems.map(item => item.shortcode));
+      for (const item of uniqueDomReels) {
+        if (reelItems.length >= 2) break;
+        if (!knownShortcodes.has(item.shortcode)) {
+          reelItems.push(item);
+          knownShortcodes.add(item.shortcode);
+        }
+      }
       return {
         user: {
           username: user.username,
@@ -178,13 +196,7 @@ async function readProfileFromPage(page, requestedUsername) {
 
     // A limited DOM fallback can identify recent Reel links, but it never
     // fabricates profile metrics or view counts.
-    const links = [...document.querySelectorAll('a[href*="/reel/"]')]
-      .map(anchor => {
-        const match = anchor.getAttribute("href")?.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
-        return match ? { shortcode: match[1] } : null;
-      })
-      .filter(Boolean);
-    const unique = [...new Map(links.map(item => [item.shortcode, item])).values()].slice(0, 2);
+    const unique = uniqueDomReels.slice(0, 2);
     const description = document.querySelector('meta[property="og:description"]')?.content || "";
     const title = document.querySelector('meta[property="og:title"]')?.content || "";
     const titleMatch = title.match(/^(.+?)\s*\(@?([A-Za-z0-9._]+)\)/);
@@ -268,7 +280,10 @@ async function analyzeInstagramCompetitor(userId, input) {
       throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
     }
 
-    await page.waitForTimeout(900);
+    // Give Instagram client-side profile and Reel grid hydration time to run.
+    await page.waitForTimeout(1800);
+    await page.locator('a[href*="/reel/"]').first()
+      .waitFor({ state: "attached", timeout: 2500 }).catch(() => {});
     const raw = await readProfileFromPage(page, target.username);
     const analysis = normalizeProfileData(raw, target.username);
     if (!analysis) {
