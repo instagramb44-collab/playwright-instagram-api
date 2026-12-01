@@ -358,8 +358,18 @@ async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []
         return "";
       }).catch(() => "");
       reel.view_count = parseInstagramCount(countText);
-    } catch {
+      console.info("[Competitor Analysis] Reel view-count diagnostics", {
+        shortcode: reel.shortcode,
+        viewCountIconFound: await page.locator('svg[aria-label="View Count Icon"]').count().catch(() => 0),
+        countTextFound: Boolean(countText),
+        parsedViewCount: reel.view_count
+      });
+    } catch (error) {
       reel.view_count = null;
+      console.warn("[Competitor Analysis] Reel view-count extraction failed", {
+        shortcode: reel.shortcode,
+        errorName: error?.name || "UnknownError"
+      });
     } finally {
       logMemoryUsage("after-reel-extraction");
       // Release the Reel document before loading the next one.
@@ -454,6 +464,13 @@ async function analyzeInstagramCompetitor(userId, input) {
     // Step 1: read the profile header and follower count before opening Reels.
     const raw = await readProfileFromPage(page, target.username);
     const analysis = normalizeProfileData(raw, target.username);
+    console.info("[Competitor Analysis] profile metric extraction diagnostics", {
+      username: target.username,
+      profileDataFound: Boolean(raw),
+      followerCountFound: Number.isFinite(analysis?.followerCount),
+      followerCount: analysis?.followerCount ?? null,
+      embeddedReelCount: analysis?.reels?.length ?? 0
+    });
     logMemoryUsage("profile-parsed", target.username);
     if (!analysis) {
       throw createHttpError(422, "INSTAGRAM_PROFILE_DATA_UNAVAILABLE", "Instagram did not provide profile details. The account may be private, unavailable, or temporarily restricted.");
