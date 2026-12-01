@@ -9,7 +9,8 @@ const {
   createCompetitorAnalysisHistory,
   updateCompetitorAnalysisHistory,
   fetchCompetitorAnalysisHistory,
-  fetchCompetitorAnalysisById
+  fetchCompetitorAnalysisById,
+  failStaleCompetitorAnalyses
 } = require("./services/competitorAnalysisHistoryStore");
 const { loadStorageState } = require("./services/instagramConnectionStore");
 const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./services/creatorLookupHistoryStore");
@@ -432,6 +433,17 @@ app.use((error, req, res, next) => {
 
 const server = http.createServer(app);
 attachReelLookupWebSocket(server, ALLOWED_ORIGINS);
+
+// A previous Render process may have been OOM-killed while a history row was
+// processing. Recover only rows older than the maximum expected analysis time.
+failStaleCompetitorAnalyses(10)
+  .then(count => {
+    if (count) console.warn("[Competitor Analysis] marked interrupted analyses as failed", { count });
+  })
+  .catch(error => {
+    console.error("[Competitor Analysis] stale history recovery failed", error.message);
+  });
+
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`ReelData API running on port ${PORT}`);
 });
