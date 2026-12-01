@@ -93,26 +93,13 @@ function normalizeProfileData(raw, requestedUsername) {
     .map(item => ({
       shortcode: item.shortcode,
       url: "https://www.instagram.com/reel/" + item.shortcode + "/",
-      viewCount: firstNumber(item.video_view_count, item.play_count, item.view_count),
-      likeCount: firstNumber(item.like_count),
-      commentCount: firstNumber(item.comment_count),
-      caption: typeof item.caption === "string" ? item.caption.slice(0, 1000) : null,
-      takenAt: firstNumber(item.taken_at_timestamp) ? new Date(item.taken_at_timestamp * 1000).toISOString() : null,
-      thumbnailUrl: typeof item.thumbnail_url === "string" && /^https:\/\//i.test(item.thumbnail_url) ? item.thumbnail_url : null
+      viewCount: firstNumber(item.video_view_count, item.play_count, item.view_count)
     }));
 
+  // Keep the competitor-analysis result limited to the requested metrics.
   return {
     username: user.username,
-    fullName: typeof user.full_name === "string" ? user.full_name : null,
-    biography: typeof user.biography === "string" ? user.biography : null,
-    profilePicUrl: typeof user.profile_pic_url_hd === "string"
-      ? user.profile_pic_url_hd
-      : (typeof user.profile_pic_url === "string" ? user.profile_pic_url : null),
-    isPrivate: typeof user.is_private === "boolean" ? user.is_private : null,
-    isVerified: typeof user.is_verified === "boolean" ? user.is_verified : null,
     followerCount: firstNumber(user.follower_count, user.followers_count, user.edge_followed_by?.count),
-    followingCount: firstNumber(user.following_count, user.edge_follow?.count),
-    mediaCount: firstNumber(user.media_count, user.edge_owner_to_timeline_media?.count),
     reels: normalizedReels
   };
 }
@@ -197,13 +184,19 @@ async function readProfileFromPage(page, requestedUsername) {
     // rendered profile header, which is often available when embedded JSON
     // omits edge_followed_by.
     const headerText = document.querySelector("header")?.innerText || "";
-    const followerMatch = headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
-    const renderedFollowerCount = followerMatch ? (() => {
-      const match = followerMatch[1].replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
+    const description = document.querySelector('meta[property="og:description"]')?.content || "";
+    const parseCount = value => {
+      if (typeof value !== "string") return null;
+      const match = value.replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
       if (!match) return null;
       const multiplier = { K: 1e3, M: 1e6, B: 1e9 }[(match[2] || "").toUpperCase()] || 1;
-      return Math.round(Number(match[1]) * multiplier);
-    })() : null;
+      const count = Number(match[1]) * multiplier;
+      return Number.isFinite(count) ? Math.round(count) : null;
+    };
+    const followerMatch = headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
+    const descriptionFollowerMatch = description.match(/([\d,.]+\s*[KMB]?)\s+Followers?/i);
+    const renderedFollowerCount = parseCount(followerMatch?.[1]) ??
+      parseCount(descriptionFollowerMatch?.[1]);
 
     const domReelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
       .map(anchor => {
@@ -358,13 +351,17 @@ async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []
   for (const reel of unique) {
     try {
       await page.goto(reel.url, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+      // Give the authenticated Reel page time to hydrate its view-count
+      // control, as in the successful local Chrome workflow.
+      await page.waitForTimeout(7000);
       await page.locator('svg[aria-label="View Count Icon"]').first()
-        .waitFor({ state: "attached", timeout: 5000 }).catch(() => {});
+        .waitFor({ state: "attached", timeout: 3000 }).catch(() => {});
       const countText = await page.locator('svg[aria-label="View Count Icon"]').first().evaluate(svg => {
         let node = svg;
-        for (let depth = 0; node && depth < 6; depth += 1, node = node.parentElement) {
-          const text = (node.innerText || node.textContent || "").replace(/View Count Icon/gi, "").trim();
-          if (/[0-9,.]+\s*[KMB]?/i.test(text)) return text;
+        for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
+          const text = (node.innerText || node.textContent || "")
+            .replace(/View Count Icon/gi, "").replace(/\s+/g, " ").trim();
+          if (text && /[0-9,.]+\s*[KMB]?/i.test(text)) return text;
         }
         return "";
       }).catch(() => "");
