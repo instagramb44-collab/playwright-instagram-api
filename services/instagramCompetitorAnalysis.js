@@ -146,18 +146,17 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
   const profileCookieMetadata = (await page.context().cookies("https://www.instagram.com"))
     .map(({ name, domain, path, secure, httpOnly, sameSite }) => ({ name, domain, path, secure, httpOnly, sameSite }));
 
-  // Keep the previously working Reel extraction flow unchanged: open /reels/
-  // in a fresh page and use the original Reel tile selectors and view-count logic.
-  const reelsPage = await page.context().newPage();
+  // Restore the previous live behavior: navigate the same browser page from
+  // the profile to /reels/, preserving the original Reel selectors and parser.
   const reelsPageUrl = new URL("reels/", profileUrl).toString();
-  const response = await reelsPage.goto(reelsPageUrl, {
+  const response = await page.goto(reelsPageUrl, {
     waitUntil: "domcontentloaded",
     timeout: NAVIGATION_TIMEOUT_MS
   });
 
-  await reelsPage.waitForTimeout(7000);
+  await page.waitForTimeout(7000);
 
-  const reelsPageDiagnostics = await reelsPage.evaluate(() => ({
+  const reelsPageDiagnostics = await page.evaluate(() => ({
     finalUrl: location.href,
     readyState: document.readyState,
     title: document.title,
@@ -172,14 +171,14 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     reelHrefSamples: [...document.querySelectorAll('a[href*="/reel/"]')].slice(0, 8).map(link => link.href),
     loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(document.body?.innerText || "")
   }));
-  const reelsStorageKeys = await reelsPage.evaluate(() => ({
+  const reelsStorageKeys = await page.evaluate(() => ({
     localStorageKeys: Object.keys(localStorage),
     sessionStorageKeys: Object.keys(sessionStorage)
   }));
-  const reelsCookieMetadata = (await reelsPage.context().cookies("https://www.instagram.com"))
+  const reelsCookieMetadata = (await page.context().cookies("https://www.instagram.com"))
     .map(({ name, domain, path, secure, httpOnly, sameSite }) => ({ name, domain, path, secure, httpOnly, sameSite }));
 
-  const extracted = await reelsPage.evaluate(() => {
+  const extracted = await page.evaluate(() => {
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
     const uniqueLinks = [
       ...new Map(
