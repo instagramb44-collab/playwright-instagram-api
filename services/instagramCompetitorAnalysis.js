@@ -104,146 +104,83 @@ function normalizeProfileData(raw, requestedUsername) {
   };
 }
 
-async function readProfileFromPage(page, requestedUsername) {
-  // Prefer the rendered profile header and Reel links. Avoid parsing Instagram's
-  // large embedded GraphQL/script payloads, which create a high memory spike on
-  // Render's 512 MiB instance and are not needed for the requested output.
-  return page.evaluate((expectedUsername) => {
-    const headerText = document.querySelector("header")?.innerText || "";
-    const description = document.querySelector('meta[property="og:description"]')?.content || "";
-    const title = document.querySelector('meta[property="og:title"]')?.content ||
-      document.title || "";
-
-    const parseCount = value => {
-      if (typeof value !== "string") return null;
-      const match = value.replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
-      if (!match) return null;
-      const multiplier = { K: 1e3, M: 1e6, B: 1e9 }[(match[2] || "").toUpperCase()] || 1;
-      const count = Number(match[1]) * multiplier;
-      return Number.isFinite(count) ? Math.round(count) : null;
-    };
-
-    const followerMatch =
-      headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i) ||
-      description.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
-    const followerCount = parseCount(followerMatch?.[1]);
-
-    const reelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
-      .map(anchor => {
-        const match = (anchor.getAttribute("href") || "").match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
-        return match ? { shortcode: match[1] } : null;
-      })
-      .filter(Boolean);
-    const uniqueReels = [...new Map(reelLinks.map(item => [item.shortcode, item])).values()]
-      .slice(0, 2);
-
-    const usernameMatch = title.match(/\(@?([A-Za-z0-9._]+)\)/);
-    const visibleUsername = usernameMatch?.[1]?.toLowerCase();
-    const pageUsername = location.pathname.split("/").filter(Boolean)[0]?.toLowerCase();
-    if (pageUsername !== expectedUsername.toLowerCase() ||
-        (visibleUsername && visibleUsername !== expectedUsername.toLowerCase())) {
-      return null;
-    }
-
-    return {
-      user: {
-        username: expectedUsername,
-        follower_count: followerCount,
-        followers_count: followerCount
-      },
-      reels: uniqueReels
-    };
-  }, requestedUsername);
-}
-
-async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []) {
-  const reelsUrl = new URL("reels/", profileUrl).toString();
-  let gridLinks = [];
-
-  // Instagram sometimes hydrates the profile header but withholds the separate
-  // /reels/ grid. Keep the profile-page Reel links as a fallback instead of
-  // returning an empty result in that case.
-  try {
-    await page.goto(reelsUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
-    // Match the successful local Chrome test: allow Instagram up to seven
-    // seconds to hydrate the Reels grid before reading its Reel anchors.
-    await page.waitForTimeout(7000);
-    await page.locator('a[href*="/reel/"]').first()
-      .waitFor({ state: "attached", timeout: 1500 }).catch(() => {});
-    gridLinks = await page.locator('a[href*="/reel/"]').evaluateAll(anchors =>
-      anchors.map(anchor => {
-        const href = anchor.href || anchor.getAttribute("href") || "";
-        const match = href.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
-        return match ? { shortcode: match[1], url: "https://www.instagram.com/reel/" + match[1] + "/" } : null;
-      }).filter(Boolean)
-    );
-  } catch {
-    // Continue with links already extracted from the profile page.
-  }
-
-  const reelsPageDiagnostics = await page.evaluate(() => ({
-    title: (document.title || "").slice(0, 120),
-    pathname: location.pathname,
-    hasLoginForm: Boolean(document.querySelector('input[name="username"]')),
-    hasChallengeText: /challenge|confirm it.s you|suspicious login/i.test(document.body?.innerText || ""),
-    reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
-    reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length
-  })).catch(() => ({ unavailable: true }));
-
-  const fallbackLinks = Array.isArray(profileReels)
-    ? profileReels
-        .filter(item => item && typeof item.shortcode === "string" && /^[A-Za-z0-9_-]+$/.test(item.shortcode))
-        .map(item => ({ ...item, url: "https://www.instagram.com/reel/" + item.shortcode + "/" }))
-    : [];
-  const unique = [...new Map([...gridLinks, ...fallbackLinks].map(item => [item.shortcode, item])).values()]
-    .slice(0, MAX_REELS);
-
-  console.info("[Competitor Analysis] reels extraction diagnostics", {
-    profileFallbackCount: fallbackLinks.length,
-    reelsGridCount: gridLinks.length,
-    selectedCount: unique.length,
-    ...reelsPageDiagnostics
+async function readProfileAndLatestTwoReels(page, username, profileUrl) {
+  // Mirrors scrape-instagram-profile-data.js:
+  // open the /reels/ page once, then read followers and Reel tile view counts
+  // from the rendered DOM without navigating into individual Reels.
+  const reelsPageUrl = new URL("reels/", profileUrl).toString();
+  const response = await page.goto(reelsPageUrl, {
+    waitUntil: "domcontentloaded",
+    timeout: NAVIGATION_TIMEOUT_MS
   });
 
-  // Match the locally tested script: open each of the two newest Reel links
-  // and read the text surrounding Instagram's View Count Icon.
-  for (const reel of unique) {
-    try {
-      await page.goto(reel.url, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
-      // Give the authenticated Reel page time to hydrate its view-count
-      // control, as in the successful local Chrome workflow.
-      await page.waitForTimeout(7000);
-      await page.locator('svg[aria-label="View Count Icon"]').first()
-        .waitFor({ state: "attached", timeout: 3000 }).catch(() => {});
-      const countText = await page.locator('svg[aria-label="View Count Icon"]').first().evaluate(svg => {
-        let node = svg;
-        for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
-          const text = (node.innerText || node.textContent || "")
-            .replace(/View Count Icon/gi, "").replace(/\s+/g, " ").trim();
-          if (text && /[0-9,.]+\s*[KMB]?/i.test(text)) return text;
-        }
-        return "";
-      }).catch(() => "");
-      reel.view_count = parseInstagramCount(countText);
-      console.info("[Competitor Analysis] Reel view-count diagnostics", {
-        shortcode: reel.shortcode,
-        viewCountIconFound: await page.locator('svg[aria-label="View Count Icon"]').count().catch(() => 0),
-        countTextFound: Boolean(countText),
-        parsedViewCount: reel.view_count
-      });
-    } catch (error) {
-      reel.view_count = null;
-      console.warn("[Competitor Analysis] Reel view-count extraction failed", {
-        shortcode: reel.shortcode,
-        errorName: error?.name || "UnknownError"
-      });
-    } finally {
-      logMemoryUsage("after-reel-extraction");
-      // Release the Reel document before loading the next one.
-      await page.goto("about:blank", { waitUntil: "domcontentloaded", timeout: 5000 }).catch(() => {});
-    }
-  }
-  return unique;
+  await page.waitForTimeout(7000);
+
+  const extracted = await page.evaluate(() => {
+    const header = document.querySelector("header");
+    const headerText = header?.innerText || "";
+    const followerMatch = headerText.match(
+      /([\\d,.]+[KMB]?)\\s+followers?/i
+    );
+
+    const links = [...document.querySelectorAll('a[href*="/reel/"]')];
+    const uniqueLinks = [
+      ...new Map(
+        links.map(link => [
+          link.href.split("?")[0],
+          link
+        ])
+      ).values()
+    ];
+
+    const reels = uniqueLinks.slice(0, 2).map(link => {
+      const icon = link.querySelector(
+        'svg[aria-label="View Count Icon"]'
+      );
+      const rawText = icon
+        ? icon.parentElement?.parentElement?.innerText || ""
+        : "";
+      const cleanedText = rawText
+        .replace(/View Count Icon/gi, "")
+        .trim();
+      const viewMatch = cleanedText.match(/[\\d,.]+\\s*[KMB]?/i);
+
+      return {
+        reelUrl: link.href,
+        displayedViews: viewMatch ? viewMatch[0].trim() : null
+      };
+    });
+
+    return {
+      displayedFollowers: followerMatch ? followerMatch[1] : null,
+      reels
+    };
+  });
+
+  const reels = extracted.reels.map(reel => {
+    const shortcodeMatch = reel.reelUrl.match(/\\/reel\\/([A-Za-z0-9_-]+)\\/?/);
+    const totalViews = parseInstagramCount(reel.displayedViews);
+    return {
+      shortcode: shortcodeMatch?.[1] || null,
+      url: reel.reelUrl,
+      reelUrl: reel.reelUrl,
+      displayedViews: reel.displayedViews,
+      viewCount: totalViews,
+      totalViews
+    };
+  });
+
+  const totalFollowers = parseInstagramCount(extracted.displayedFollowers);
+  return {
+    response,
+    profile: {
+      username,
+      followerCount: totalFollowers,
+      displayedFollowers: extracted.displayedFollowers,
+      totalFollowers
+    },
+    reels
+  };
 }
 
 async function analyzeInstagramCompetitor(userId, input) {
@@ -287,11 +224,15 @@ async function analyzeInstagramCompetitor(userId, input) {
     });
     await installLightweightResourcePolicy(context);
     const page = await context.newPage();
-    const response = await page.goto(target.profileUrl, {
-      waitUntil: "domcontentloaded",
-      timeout: NAVIGATION_TIMEOUT_MS
-    });
-    logMemoryUsage("profile-loaded", target.username);
+
+    // Use the same page and extraction sequence as the proven local script.
+    // The SaaS-specific adapter is only the user's encrypted saved session
+    // loaded above; extraction remains on Instagram's rendered /reels/ grid.
+    const { response, profile, reels } = await readProfileAndLatestTwoReels(
+      page,
+      target.username,
+      target.profileUrl
+    );
 
     const status = response?.status();
     if (status === 429) {
@@ -308,71 +249,42 @@ async function analyzeInstagramCompetitor(userId, input) {
     if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
       throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the request to an unexpected page.");
     }
-    if (/^\/accounts\/(login|challenge)/.test(currentUrl.pathname)) {
+    if (/^\\/accounts\\/(login|challenge)/.test(currentUrl.pathname)) {
       throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
     }
 
-    // The locally verified persistent Chrome test waited seven seconds
-    // before querying a[href*="/reel/"]. Match that hydration window here.
-    await page.waitForTimeout(7000);
-    const profileDiagnostics = await page.evaluate(() => ({
-      title: (document.title || "").slice(0, 120),
-      pathname: location.pathname,
-      hasLoginForm: Boolean(document.querySelector('input[name="username"]')),
-      hasChallengeText: /challenge|confirm it.s you|suspicious login/i.test(document.body?.innerText || ""),
-      reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
-      reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length,
-      scriptCount: document.scripts.length,
-      metaDescriptionLength: document.querySelector('meta[property="og:description"]')?.content?.length || 0
-    })).catch(() => ({ unavailable: true }));
-    const sessionCookies = await context.cookies("https://www.instagram.com").catch(() => []);
-    console.info("[Competitor Analysis] profile page diagnostics", {
-      username: target.username,
-      httpStatus: status ?? null,
-      hasSessionCookie: sessionCookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value)),
-      ...profileDiagnostics
-    });
-    await page.locator('a[href*="/reel/"]').first()
-      .waitFor({ state: "attached", timeout: 1500 }).catch(() => {});
-    // Step 1: read the profile header and follower count before opening Reels.
-    const raw = await readProfileFromPage(page, target.username);
-    const analysis = normalizeProfileData(raw, target.username);
-    console.info("[Competitor Analysis] profile metric extraction diagnostics", {
-      username: target.username,
-      profileDataFound: Boolean(raw),
-      followerCountFound: Number.isFinite(analysis?.followerCount),
-      followerCount: analysis?.followerCount ?? null,
-      embeddedReelCount: analysis?.reels?.length ?? 0
-    });
-    logMemoryUsage("profile-parsed", target.username);
-    if (!analysis) {
+    const hasProfileData = Boolean(profile.displayedFollowers || reels.length);
+    if (!hasProfileData) {
       throw createHttpError(422, "INSTAGRAM_PROFILE_DATA_UNAVAILABLE", "Instagram did not provide profile details. The account may be private, unavailable, or temporarily restricted.");
     }
 
-    // Step 2: visit the Reels tab, select the newest two links, then open each
-    // Reel to read its visible View Count Icon, matching the verified local script.
-    const latestReels = await readLatestTwoReelsFromProfile(page, target.profileUrl, analysis.reels);
-    const enrichedReels = latestReels.map((reel, index) => {
-      const embedded = analysis.reels.find(item => item.shortcode === reel.shortcode);
-      return {
-        ...(embedded || {}),
-        ...reel,
-        url: reel.url,
-        viewCount: reel.view_count ?? embedded?.viewCount ?? null
-      };
+    console.info("[Competitor Analysis] local-script extraction completed", {
+      username: target.username,
+      followerCountFound: Number.isFinite(profile.followerCount),
+      reelCount: reels.length,
+      reelViewCounts: reels.map(reel => ({
+        shortcode: reel.shortcode,
+        displayedViews: reel.displayedViews,
+        viewCount: reel.viewCount
+      }))
     });
 
     return {
       profileUrl: target.profileUrl,
       analyzedAt: new Date().toISOString(),
-      ...analysis,
-      reels: enrichedReels.slice(0, MAX_REELS)
+      ...profile,
+      reels: reels.slice(0, MAX_REELS)
     };
   } catch (error) {
     if (error.status) throw error;
     if (error.name === "TimeoutError") {
       throw createHttpError(504, "INSTAGRAM_TIMEOUT", "Instagram took too long to load this profile. Please try again.");
     }
+    console.error("[Competitor Analysis] extraction failed", {
+      username: target.username,
+      errorName: error?.name || "UnknownError",
+      message: error?.message || "Unknown error"
+    });
     throw createHttpError(502, "INSTAGRAM_ANALYSIS_FAILED", "Unable to analyze this Instagram profile right now.");
   } finally {
     if (context) await context.close().catch(() => {});
