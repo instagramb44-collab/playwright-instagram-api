@@ -105,86 +105,15 @@ function normalizeProfileData(raw, requestedUsername) {
 }
 
 async function readProfileFromPage(page, requestedUsername) {
+  // Prefer the rendered profile header and Reel links. Avoid parsing Instagram's
+  // large embedded GraphQL/script payloads, which create a high memory spike on
+  // Render's 512 MiB instance and are not needed for the requested output.
   return page.evaluate((expectedUsername) => {
-    const visited = new Set();
-    const candidates = [];
-    const isObject = value => value && typeof value === "object";
-
-    function addCandidate(user) {
-      if (!isObject(user) || typeof user.username !== "string" ||
-          user.username.toLowerCase() !== expectedUsername.toLowerCase()) return;
-      const videoTimeline = user.edge_felix_video_timeline?.edges ||
-        user.edge_owner_to_timeline_media?.edges ||
-        user.edge_felix_video_timeline?.items ||
-        [];
-      const reels = videoTimeline.map(edge => edge?.node || edge).filter(Boolean);
-      const score =
-        (user.full_name ? 2 : 0) +
-        (user.edge_followed_by || Number.isFinite(user.follower_count) ? 3 : 0) +
-        (user.profile_pic_url || user.profile_pic_url_hd ? 1 : 0) +
-        (reels.length ? 4 : 0);
-      candidates.push({ user, reels, score });
-    }
-
-    function walk(value, depth = 0) {
-      if (!isObject(value) || depth > 20 || visited.has(value)) return;
-      visited.add(value);
-      if (Array.isArray(value)) {
-        for (const child of value) walk(child, depth + 1);
-        return;
-      }
-      if (typeof value.username === "string") addCandidate(value);
-      for (const child of Object.values(value)) {
-        if (isObject(child)) walk(child, depth + 1);
-      }
-    }
-
-    // Avoid retaining and recursively walking every Instagram script at once.
-    // Only inspect bounded scripts that actually mention the requested username.
-    let inspectedScripts = 0;
-    const scanSource = source => {
-      const sourceVisited = new Set();
-      let visitedCount = 0;
-      function boundedWalk(value, depth = 0) {
-        if (!isObject(value) || depth > 12 || sourceVisited.has(value) || visitedCount >= 30000) return;
-        sourceVisited.add(value);
-        visitedCount += 1;
-        if (Array.isArray(value)) {
-          for (const child of value) boundedWalk(child, depth + 1);
-          return;
-        }
-        if (typeof value.username === "string") addCandidate(value);
-        for (const child of Object.values(value)) {
-          if (isObject(child)) boundedWalk(child, depth + 1);
-          if (visitedCount >= 30000) break;
-        }
-      }
-      boundedWalk(source);
-    };
-
-    if (window._sharedData) scanSource(window._sharedData);
-    for (const script of document.querySelectorAll("script")) {
-      if (inspectedScripts >= 8) break;
-      const content = script.textContent || "";
-      if (!content || content.length > 1_500_000 ||
-          !content.toLowerCase().includes(expectedUsername.toLowerCase())) continue;
-      const start = content.indexOf("{");
-      if (start < 0) continue;
-      try {
-        const source = JSON.parse(content.slice(start));
-        scanSource(source);
-        inspectedScripts += 1;
-      } catch {}
-    }
-
-    // Profile data and the Reel grid may hydrate separately on Instagram.
-    // Capture visible Reel links independently so an empty GraphQL timeline
-    // does not prevent the DOM fallback from contributing Reel shortcodes.
-    // The locally verified workflow reads the follower count from the
-    // rendered profile header, which is often available when embedded JSON
-    // omits edge_followed_by.
     const headerText = document.querySelector("header")?.innerText || "";
     const description = document.querySelector('meta[property="og:description"]')?.content || "";
+    const title = document.querySelector('meta[property="og:title"]')?.content ||
+      document.title || "";
+
     const parseCount = value => {
       if (typeof value !== "string") return null;
       const match = value.replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
@@ -193,101 +122,39 @@ async function readProfileFromPage(page, requestedUsername) {
       const count = Number(match[1]) * multiplier;
       return Number.isFinite(count) ? Math.round(count) : null;
     };
-    const followerMatch = headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
-    const descriptionFollowerMatch = description.match(/([\d,.]+\s*[KMB]?)\s+Followers?/i);
-    const renderedFollowerCount = parseCount(followerMatch?.[1]) ??
-      parseCount(descriptionFollowerMatch?.[1]);
 
-    const domReelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
+    const followerMatch =
+      headerText.match(/([\d,.]+\s*[KMB]?)\s+followers?/i) ||
+      description.match(/([\d,.]+\s*[KMB]?)\s+followers?/i);
+    const followerCount = parseCount(followerMatch?.[1]);
+
+    const reelLinks = [...document.querySelectorAll('a[href*="/reel/"]')]
       .map(anchor => {
-        const match = anchor.getAttribute("href")?.match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
+        const match = (anchor.getAttribute("href") || "").match(/\/reel\/([A-Za-z0-9_-]+)\/?/);
         return match ? { shortcode: match[1] } : null;
       })
       .filter(Boolean);
-    const uniqueDomReels = [...new Map(domReelLinks.map(item => [item.shortcode, item])).values()];
+    const uniqueReels = [...new Map(reelLinks.map(item => [item.shortcode, item])).values()]
+      .slice(0, 2);
 
-    candidates.sort((a, b) => b.score - a.score);
-    if (candidates.length) {
-      const selected = candidates[0];
-      const user = selected.user;
-      const reelItems = selected.reels
-        .filter(item => item && typeof item.shortcode === "string" &&
-          (item.is_video === true || item.media_type === 2 ||
-           item.product_type === "clips" || item.video_versions))
-        .sort((a, b) => (b.taken_at_timestamp || 0) - (a.taken_at_timestamp || 0))
-        .slice(0, 2)
-        .map(item => ({
-          shortcode: item.shortcode,
-          video_view_count: item.video_view_count,
-          play_count: item.play_count,
-          view_count: item.view_count,
-          like_count: item.edge_media_preview_like?.count ?? item.like_count,
-          comment_count: item.edge_media_to_comment?.count ?? item.comment_count,
-          caption: item.edge_media_to_caption?.edges?.[0]?.node?.text ??
-            item.caption?.text ?? item.caption,
-          taken_at_timestamp: item.taken_at_timestamp,
-          thumbnail_url: item.display_url || item.thumbnail_src
-        }));
-      const knownShortcodes = new Set(reelItems.map(item => item.shortcode));
-      for (const item of uniqueDomReels) {
-        if (reelItems.length >= 2) break;
-        if (!knownShortcodes.has(item.shortcode)) {
-          reelItems.push(item);
-          knownShortcodes.add(item.shortcode);
-        }
-      }
-      return {
-        user: {
-          username: user.username,
-          full_name: user.full_name,
-          biography: user.biography,
-          profile_pic_url: user.profile_pic_url,
-          profile_pic_url_hd: user.profile_pic_url_hd,
-          is_private: user.is_private,
-          is_verified: user.is_verified,
-          follower_count: user.follower_count ?? renderedFollowerCount,
-          followers_count: user.followers_count ?? renderedFollowerCount,
-          edge_followed_by: user.edge_followed_by,
-          following_count: user.following_count,
-          edge_follow: user.edge_follow,
-          media_count: user.media_count,
-          edge_owner_to_timeline_media: user.edge_owner_to_timeline_media
-        },
-        reels: reelItems
-      };
+    const usernameMatch = title.match(/\(@?([A-Za-z0-9._]+)\)/);
+    const visibleUsername = usernameMatch?.[1]?.toLowerCase();
+    const pageUsername = location.pathname.split("/").filter(Boolean)[0]?.toLowerCase();
+    if (pageUsername !== expectedUsername.toLowerCase() ||
+        (visibleUsername && visibleUsername !== expectedUsername.toLowerCase())) {
+      return null;
     }
 
-    // A limited DOM fallback can identify recent Reel links, but it never
-    // fabricates profile metrics or view counts.
-    const unique = uniqueDomReels.slice(0, 2);
-    const title = document.querySelector('meta[property="og:title"]')?.content || "";
-    const titleMatch = title.match(/^(.+?)\s*\(@?([A-Za-z0-9._]+)\)/);
-    const followersMatch = description.match(/([\d,.]+[KMB]?)\s+Followers/i);
-    if (titleMatch && titleMatch[2].toLowerCase() === expectedUsername.toLowerCase()) {
-      return {
-        user: {
-          username: titleMatch[2],
-          full_name: titleMatch[1],
-          biography: null,
-          profile_pic_url: null,
-          profile_pic_url_hd: null,
-          is_private: null,
-          is_verified: null,
-          follower_count: parseCount(followersMatch?.[1]) ?? renderedFollowerCount,
-          followers_count: renderedFollowerCount,
-          edge_followed_by: null,
-          following_count: null,
-          edge_follow: null,
-          media_count: null,
-          edge_owner_to_timeline_media: null
-        },
-        reels: unique
-      };
-    }
-    return null;
+    return {
+      user: {
+        username: expectedUsername,
+        follower_count: followerCount,
+        followers_count: followerCount
+      },
+      reels: uniqueReels
+    };
   }, requestedUsername);
 }
-
 
 async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []) {
   const reelsUrl = new URL("reels/", profileUrl).toString();
@@ -400,7 +267,14 @@ async function analyzeInstagramCompetitor(userId, input) {
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-background-networking",
-        "--disable-extensions"
+        "--disable-extensions",
+        "--disable-default-apps",
+        "--disable-sync",
+        "--disable-gpu",
+        "--disable-software-rasterizer",
+        "--renderer-process-limit=1",
+        "--metrics-recording-only",
+        "--mute-audio"
       ]
     });
     context = await browser.newContext({
@@ -449,7 +323,6 @@ async function analyzeInstagramCompetitor(userId, input) {
       reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
       reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length,
       scriptCount: document.scripts.length,
-      totalScriptChars: [...document.scripts].reduce((sum, script) => sum + (script.textContent || "").length, 0),
       metaDescriptionLength: document.querySelector('meta[property="og:description"]')?.content?.length || 0
     })).catch(() => ({ unavailable: true }));
     const sessionCookies = await context.cookies("https://www.instagram.com").catch(() => []);
