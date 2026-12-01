@@ -6,6 +6,27 @@ const NAVIGATION_TIMEOUT_MS = 45000;
 const MAX_REELS = 2;
 const USERNAME_PATTERN = /^[A-Za-z0-9._]{1,30}$/;
 
+function logMemoryUsage(stage, username) {
+  const memory = process.memoryUsage();
+  console.info("[Competitor Analysis] memory checkpoint", {
+    stage,
+    username: username || null,
+    rssMb: Math.round(memory.rss / 1024 / 1024),
+    heapUsedMb: Math.round(memory.heapUsed / 1024 / 1024),
+    externalMb: Math.round(memory.external / 1024 / 1024)
+  });
+}
+
+async function installLightweightResourcePolicy(context) {
+  await context.route("**/*", async route => {
+    const resourceType = route.request().resourceType();
+    if (["image", "media", "font"].includes(resourceType)) {
+      return route.abort().catch(() => {});
+    }
+    return route.continue().catch(() => {});
+  });
+}
+
 function createHttpError(status, code, message) {
   const error = new Error(message);
   error.status = status;
@@ -321,6 +342,10 @@ async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []
       reel.view_count = parseInstagramCount(countText);
     } catch {
       reel.view_count = null;
+    } finally {
+      logMemoryUsage("after-reel-extraction");
+      // Release the Reel document before loading the next one.
+      await page.goto("about:blank", { waitUntil: "domcontentloaded", timeout: 5000 }).catch(() => {});
     }
   }
   return unique;
@@ -336,23 +361,35 @@ async function analyzeInstagramCompetitor(userId, input) {
   }
 
   let browser;
+  let context;
   let releaseSlot;
+  logMemoryUsage("analysis-start", target.username);
   try {
     releaseSlot = acquireBrowserSlot("competitor-analysis");
     browser = await chromium.launch({
       headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"]
+      args: [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-background-networking",
+        "--disable-extensions"
+      ]
     });
-    const context = await browser.newContext({
+    context = await browser.newContext({
       storageState,
-      viewport: { width: 1280, height: 800 },
-      locale: "en-US"
+      viewport: { width: 1024, height: 700 },
+      deviceScaleFactor: 1,
+      locale: "en-US",
+      serviceWorkers: "block",
+      reducedMotion: "reduce"
     });
+    await installLightweightResourcePolicy(context);
     const page = await context.newPage();
     const response = await page.goto(target.profileUrl, {
       waitUntil: "domcontentloaded",
       timeout: NAVIGATION_TIMEOUT_MS
     });
+    logMemoryUsage("profile-loaded", target.username);
 
     const status = response?.status();
     if (status === 429) {
@@ -398,6 +435,7 @@ async function analyzeInstagramCompetitor(userId, input) {
     // Step 1: read the profile header and follower count before opening Reels.
     const raw = await readProfileFromPage(page, target.username);
     const analysis = normalizeProfileData(raw, target.username);
+    logMemoryUsage("profile-parsed", target.username);
     if (!analysis) {
       throw createHttpError(422, "INSTAGRAM_PROFILE_DATA_UNAVAILABLE", "Instagram did not provide profile details. The account may be private, unavailable, or temporarily restricted.");
     }
@@ -428,7 +466,9 @@ async function analyzeInstagramCompetitor(userId, input) {
     }
     throw createHttpError(502, "INSTAGRAM_ANALYSIS_FAILED", "Unable to analyze this Instagram profile right now.");
   } finally {
+    if (context) await context.close().catch(() => {});
     if (browser) await browser.close().catch(() => {});
+    logMemoryUsage("analysis-cleanup", target.username);
     if (releaseSlot) releaseSlot();
   }
 }
