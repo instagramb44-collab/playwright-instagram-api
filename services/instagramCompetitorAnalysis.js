@@ -313,9 +313,11 @@ async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []
   // returning an empty result in that case.
   try {
     await page.goto(reelsUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
-    await page.waitForTimeout(1400);
+    // Match the successful local Chrome test: allow Instagram up to seven
+    // seconds to hydrate the Reels grid before reading its Reel anchors.
+    await page.waitForTimeout(7000);
     await page.locator('a[href*="/reel/"]').first()
-      .waitFor({ state: "attached", timeout: 3500 }).catch(() => {});
+      .waitFor({ state: "attached", timeout: 1500 }).catch(() => {});
     gridLinks = await page.locator('a[href*="/reel/"]').evaluateAll(anchors =>
       anchors.map(anchor => {
         const href = anchor.href || anchor.getAttribute("href") || "";
@@ -437,8 +439,9 @@ async function analyzeInstagramCompetitor(userId, input) {
       throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
     }
 
-    // Give Instagram client-side profile and Reel grid hydration time to run.
-    await page.waitForTimeout(1800);
+    // The locally verified persistent Chrome test waited seven seconds
+    // before querying a[href*="/reel/"]. Match that hydration window here.
+    await page.waitForTimeout(7000);
     const profileDiagnostics = await page.evaluate(() => ({
       title: (document.title || "").slice(0, 120),
       pathname: location.pathname,
@@ -458,7 +461,7 @@ async function analyzeInstagramCompetitor(userId, input) {
       ...profileDiagnostics
     });
     await page.locator('a[href*="/reel/"]').first()
-      .waitFor({ state: "attached", timeout: 2500 }).catch(() => {});
+      .waitFor({ state: "attached", timeout: 1500 }).catch(() => {});
     // Step 1: read the profile header and follower count before opening Reels.
     const raw = await readProfileFromPage(page, target.username);
     const analysis = normalizeProfileData(raw, target.username);
