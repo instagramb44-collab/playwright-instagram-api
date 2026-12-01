@@ -119,9 +119,19 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
   const extracted = await page.evaluate(() => {
     const header = document.querySelector("header");
     const headerText = header?.innerText || "";
-    const followerMatch = headerText.match(
-      /([\d,.]+[KMB]?)\s+followers?/i
-    );
+    const followerCandidates = [
+      headerText,
+      ...[...document.querySelectorAll('a[href*="/followers"]')].flatMap(link => [
+        link.innerText || "",
+        link.getAttribute("aria-label") || "",
+        link.getAttribute("title") || ""
+      ]),
+      document.querySelector('meta[property="og:description"]')?.content || "",
+      document.querySelector('meta[name="description"]')?.content || ""
+    ];
+    const followerMatch = followerCandidates
+      .map(value => value.match(/([\\d,.]+\\s*[KMB]?)\\s+followers?/i))
+      .find(Boolean);
 
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
     const uniqueLinks = [
@@ -152,7 +162,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     });
 
     return {
-      displayedFollowers: followerMatch ? followerMatch[1] : null,
+      displayedFollowers: followerMatch ? followerMatch[1].replace(/\\s+/g, "") : null,
       reels
     };
   });
