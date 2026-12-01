@@ -312,7 +312,6 @@ async function analyzeInstagramCompetitor(userId, input) {
       viewport: { width: 1024, height: 700 },
       deviceScaleFactor: 1,
       locale: "en-US",
-      serviceWorkers: "block",
       reducedMotion: "reduce"
     });
     await installLightweightResourcePolicy(context);
