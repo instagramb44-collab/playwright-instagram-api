@@ -281,7 +281,9 @@ async function analyzeInstagramCompetitor(userId, input) {
 
     console.info("[Competitor Analysis] follower extraction diagnostics", {
       username: target.username,
-      profilePageUrl,\n      reelsPageUrl,\n      pageUrl: page.url(),
+      profilePageUrl,
+      reelsPageUrl,
+      pageUrl: page.url(),
       pageTitle: (await page.title()).slice(0, 160),
       followerCountFound: Number.isFinite(profile.followerCount),
       diagnostics: followerDiagnostics
