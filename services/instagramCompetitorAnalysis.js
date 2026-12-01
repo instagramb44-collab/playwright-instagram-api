@@ -321,7 +321,7 @@ async function analyzeInstagramCompetitor(userId, input) {
     // Use the same page and extraction sequence as the proven local script.
     // The SaaS-specific adapter is only the user's encrypted saved session
     // loaded above; extraction remains on Instagram's rendered /reels/ grid.
-    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl, profilePageDiagnostics, profileStorageKeys, profileCookieMetadata, reelsPageDiagnostics, reelsStorageKeys, reelsCookieMetadata } = await readProfileAndLatestTwoReels(
+    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl, profilePageDiagnostics, profileStorageSummary, profileCookieSummary, reelsPageDiagnostics, reelsStorageSummary, reelsCookieSummary } = await readProfileAndLatestTwoReels(
       page,
       target.username,
       target.profileUrl
