@@ -105,76 +105,73 @@ function normalizeProfileData(raw, requestedUsername) {
 }
 
 async function readProfileAndLatestTwoReels(page, username, profileUrl) {
-  // Step 1: open the main profile page first. The follower count is visible
-  // in the profile header, so capture it before navigating anywhere else.
+  // First open the main profile page and capture followers from its metadata/header.
   const profileResponse = await page.goto(profileUrl, {
     waitUntil: "domcontentloaded",
     timeout: NAVIGATION_TIMEOUT_MS
   });
   await page.waitForTimeout(7000);
 
-  const profilePageData = await page.evaluate(() => {
-    const header = document.querySelector("header");
-    const headerText = header?.innerText || "";
+  const profileData = await page.evaluate(() => {
+    const headerText = document.querySelector("header")?.innerText || "";
     const candidates = [
       headerText,
-      ...[...document.querySelectorAll('a[href*="/followers"]')].flatMap(link => [
-        link.innerText || "",
-        link.getAttribute("aria-label") || "",
-        link.getAttribute("title") || ""
-      ]),
       document.querySelector('meta[property="og:description"]')?.content || "",
       document.querySelector('meta[name="description"]')?.content || ""
     ];
-    const match = candidates
+    const followerMatch = candidates
       .map(value => value.match(/([\d,.]+\s*[KMB]?)\s+followers?/i))
       .find(Boolean);
-
     return {
-      displayedFollowers: match ? match[1].replace(/\s+/g, "") : null,
-      diagnostics: {
-        headerText: headerText.slice(0, 500),
-        followerLinks: [...document.querySelectorAll('a[href*="/followers"]')].slice(0, 4).map(link => ({
-          text: (link.innerText || "").slice(0, 160),
-          ariaLabel: (link.getAttribute("aria-label") || "").slice(0, 160),
-          title: (link.getAttribute("title") || "").slice(0, 160)
-        })),
-        openGraphDescription: (document.querySelector('meta[property="og:description"]')?.content || "").slice(0, 300),
-        metaDescription: (document.querySelector('meta[name="description"]')?.content || "").slice(0, 300),
-        followerCandidateCount: candidates.length,
-        followerMatchFound: Boolean(match)
-      }
+      displayedFollowers: followerMatch ? followerMatch[1].replace(/\s+/g, "") : null,
+      headerText: headerText.slice(0, 300)
     };
   });
 
-  // Step 2: after saving the follower count, open the Reels tab and extract
-  // the latest two Reel tiles and their displayed view counts.
+  // Keep the previously working Reel extraction flow unchanged: open /reels/
+  // in a fresh page and use the original Reel tile selectors and view-count logic.
+  const reelsPage = await page.context().newPage();
   const reelsPageUrl = new URL("reels/", profileUrl).toString();
-  const reelsResponse = await page.goto(reelsPageUrl, {
+  const response = await reelsPage.goto(reelsPageUrl, {
     waitUntil: "domcontentloaded",
     timeout: NAVIGATION_TIMEOUT_MS
   });
-  await page.waitForTimeout(7000);
 
-  const reelTiles = await page.evaluate(() => {
+  await reelsPage.waitForTimeout(7000);
+
+  const extracted = await reelsPage.evaluate(() => {
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
     const uniqueLinks = [
-      ...new Map(links.map(link => [link.href.split("?")[0], link])).values()
+      ...new Map(
+        links.map(link => [
+          link.href.split("?")[0],
+          link
+        ])
+      ).values()
     ];
 
-    return uniqueLinks.slice(0, 2).map(link => {
-      const icon = link.querySelector('svg[aria-label="View Count Icon"]');
-      const rawText = icon ? icon.parentElement?.parentElement?.innerText || "" : "";
-      const cleanedText = rawText.replace(/View Count Icon/gi, "").trim();
+    const reels = uniqueLinks.slice(0, 2).map(link => {
+      const icon = link.querySelector(
+        'svg[aria-label="View Count Icon"]'
+      );
+      const rawText = icon
+        ? icon.parentElement?.parentElement?.innerText || ""
+        : "";
+      const cleanedText = rawText
+        .replace(/View Count Icon/gi, "")
+        .trim();
       const viewMatch = cleanedText.match(/[\d,.]+\s*[KMB]?/i);
+
       return {
         reelUrl: link.href,
         displayedViews: viewMatch ? viewMatch[0].trim() : null
       };
     });
+
+    return { reels };
   });
 
-  const reels = reelTiles.map(reel => {
+  const reels = extracted.reels.map(reel => {
     const pathParts = new URL(reel.reelUrl).pathname.split("/").filter(Boolean);
     const shortcode = pathParts[0] === "reel" ? pathParts[1] : null;
     const totalViews = parseInstagramCount(reel.displayedViews);
@@ -188,16 +185,20 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     };
   });
 
-  const totalFollowers = parseInstagramCount(profilePageData.displayedFollowers);
+  const totalFollowers = parseInstagramCount(profileData.displayedFollowers);
   return {
-    response: reelsResponse || profileResponse,
+    response: response || profileResponse,
     profile: {
       username,
       followerCount: totalFollowers,
-      displayedFollowers: profilePageData.displayedFollowers,
+      displayedFollowers: profileData.displayedFollowers,
       totalFollowers
     },
-    followerDiagnostics: profilePageData.diagnostics,
+    followerDiagnostics: {
+      headerText: profileData.headerText,
+      profilePageUrl: profileUrl,
+      reelsPageUrl
+    },
     profilePageUrl: profileUrl,
     reelsPageUrl,
     reels
