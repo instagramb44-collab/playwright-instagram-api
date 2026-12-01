@@ -95,3 +95,27 @@ test("detail lookup returns null for a record not owned by the authenticated use
     global.fetch = originalFetch;
   }
 });
+
+test("marks only old processing analyses as failed after an interrupted run", async () => {
+  const originalFetch = global.fetch;
+  let request;
+  global.fetch = async (url, options) => {
+    request = { url: new URL(url), options };
+    return new Response(JSON.stringify([{ id: "stale-1" }, { id: "stale-2" }]), { status: 200 });
+  };
+  try {
+    const { failStaleCompetitorAnalyses } = require("../services/competitorAnalysisHistoryStore");
+    const count = await failStaleCompetitorAnalyses(10);
+    assert.equal(count, 2);
+    assert.equal(request.url.searchParams.get("status"), "eq.processing");
+    const cutoff = Date.parse(request.url.searchParams.get("started_at").slice(3));
+    assert.ok(cutoff < Date.now() - 9 * 60 * 1000);
+    const body = JSON.parse(request.options.body);
+    assert.equal(body.status, "failed");
+    assert.ok(body.completed_at);
+    assert.match(body.error_message, /interrupted/i);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
