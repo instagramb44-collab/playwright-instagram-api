@@ -435,14 +435,23 @@ const server = http.createServer(app);
 attachReelLookupWebSocket(server, ALLOWED_ORIGINS);
 
 // A previous Render process may have been OOM-killed while a history row was
-// processing. Recover only rows older than the maximum expected analysis time.
-failStaleCompetitorAnalyses(10)
-  .then(count => {
-    if (count) console.warn("[Competitor Analysis] marked interrupted analyses as failed", { count });
-  })
-  .catch(error => {
+// processing. Recover interrupted rows at startup and periodically while the
+// service is running. Normal analyses complete well inside this three-minute
+// safety window; this also prevents history rows staying Processing forever.
+const STALE_COMPETITOR_ANALYSIS_MINUTES = 3;
+async function recoverStaleCompetitorAnalyses() {
+  try {
+    const count = await failStaleCompetitorAnalyses(STALE_COMPETITOR_ANALYSIS_MINUTES);
+    if (count) {
+      console.warn("[Competitor Analysis] marked interrupted analyses as failed", { count });
+    }
+  } catch (error) {
     console.error("[Competitor Analysis] stale history recovery failed", error.message);
-  });
+  }
+}
+recoverStaleCompetitorAnalyses();
+const staleAnalysisRecoveryTimer = setInterval(recoverStaleCompetitorAnalyses, 60 * 1000);
+staleAnalysisRecoveryTimer.unref();
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`ReelData API running on port ${PORT}`);
