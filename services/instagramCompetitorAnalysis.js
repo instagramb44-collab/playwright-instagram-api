@@ -130,7 +130,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       document.querySelector('meta[name="description"]')?.content || ""
     ];
     const followerMatch = followerCandidates
-      .map(value => value.match(/([\\d,.]+\\s*[KMB]?)\\s+followers?/i))
+      .map(value => value.match(/([\d,.]+\s*[KMB]?)\s+followers?/i))
       .find(Boolean);
 
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
@@ -162,7 +162,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     });
 
     return {
-      displayedFollowers: followerMatch ? followerMatch[1].replace(/\\s+/g, "") : null,
+      displayedFollowers: followerMatch ? followerMatch[1].replace(/\s+/g, "") : null,
       reels
     };
   });
