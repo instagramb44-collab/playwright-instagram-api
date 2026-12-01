@@ -120,7 +120,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     const header = document.querySelector("header");
     const headerText = header?.innerText || "";
     const followerMatch = headerText.match(
-      /([\\d,.]+[KMB]?)\\s+followers?/i
+      /([\d,.]+[KMB]?)\s+followers?/i
     );
 
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
@@ -143,7 +143,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       const cleanedText = rawText
         .replace(/View Count Icon/gi, "")
         .trim();
-      const viewMatch = cleanedText.match(/[\\d,.]+\\s*[KMB]?/i);
+      const viewMatch = cleanedText.match(/[\d,.]+\s*[KMB]?/i);
 
       return {
         reelUrl: link.href,
@@ -158,7 +158,8 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
   });
 
   const reels = extracted.reels.map(reel => {
-    const shortcodeMatch = reel.reelUrl.match(/\\/reel\\/([A-Za-z0-9_-]+)\\/?/);
+    const pathParts = new URL(reel.reelUrl).pathname.split("/").filter(Boolean);
+    const shortcodeMatch = pathParts[0] === username ? pathParts[2] : pathParts[1];
     const totalViews = parseInstagramCount(reel.displayedViews);
     return {
       shortcode: shortcodeMatch?.[1] || null,
@@ -249,7 +250,7 @@ async function analyzeInstagramCompetitor(userId, input) {
     if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
       throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the request to an unexpected page.");
     }
-    if (/^\\/accounts\\/(login|challenge)/.test(currentUrl.pathname)) {
+    if (currentUrl.pathname.startsWith("/accounts/login") || currentUrl.pathname.startsWith("/accounts/challenge")) {
       throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
     }
 
