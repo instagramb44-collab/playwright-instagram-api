@@ -152,16 +152,43 @@ async function readProfileFromPage(page, requestedUsername) {
       }
     }
 
-    const sources = [];
-    if (window._sharedData) sources.push(window._sharedData);
+    // Avoid retaining and recursively walking every Instagram script at once.
+    // Only inspect bounded scripts that actually mention the requested username.
+    let inspectedScripts = 0;
+    const scanSource = source => {
+      const sourceVisited = new Set();
+      let visitedCount = 0;
+      function boundedWalk(value, depth = 0) {
+        if (!isObject(value) || depth > 12 || sourceVisited.has(value) || visitedCount >= 30000) return;
+        sourceVisited.add(value);
+        visitedCount += 1;
+        if (Array.isArray(value)) {
+          for (const child of value) boundedWalk(child, depth + 1);
+          return;
+        }
+        if (typeof value.username === "string") addCandidate(value);
+        for (const child of Object.values(value)) {
+          if (isObject(child)) boundedWalk(child, depth + 1);
+          if (visitedCount >= 30000) break;
+        }
+      }
+      boundedWalk(source);
+    };
+
+    if (window._sharedData) scanSource(window._sharedData);
     for (const script of document.querySelectorAll("script")) {
+      if (inspectedScripts >= 8) break;
       const content = script.textContent || "";
-      if (!content || content.length > 5_000_000) continue;
+      if (!content || content.length > 1_500_000 ||
+          !content.toLowerCase().includes(expectedUsername.toLowerCase())) continue;
       const start = content.indexOf("{");
       if (start < 0) continue;
-      try { sources.push(JSON.parse(content.slice(start))); } catch {}
+      try {
+        const source = JSON.parse(content.slice(start));
+        scanSource(source);
+        inspectedScripts += 1;
+      } catch {}
     }
-    for (const source of sources) walk(source);
 
     // Profile data and the Reel grid may hydrate separately on Instagram.
     // Capture visible Reel links independently so an empty GraphQL timeline
