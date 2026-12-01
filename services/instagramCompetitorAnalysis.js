@@ -260,17 +260,9 @@ async function readProfileFromPage(page, requestedUsername) {
     // A limited DOM fallback can identify recent Reel links, but it never
     // fabricates profile metrics or view counts.
     const unique = uniqueDomReels.slice(0, 2);
-    const description = document.querySelector('meta[property="og:description"]')?.content || "";
     const title = document.querySelector('meta[property="og:title"]')?.content || "";
     const titleMatch = title.match(/^(.+?)\s*\(@?([A-Za-z0-9._]+)\)/);
     const followersMatch = description.match(/([\d,.]+[KMB]?)\s+Followers/i);
-    const parseCount = text => {
-      if (!text) return null;
-      const match = text.replace(/,/g, "").match(/^([\d.]+)\s*([KMB])?$/i);
-      if (!match) return null;
-      const multiplier = { K: 1e3, M: 1e6, B: 1e9 }[(match[2] || "").toUpperCase()] || 1;
-      return Math.round(Number(match[1]) * multiplier);
-    };
     if (titleMatch && titleMatch[2].toLowerCase() === expectedUsername.toLowerCase()) {
       return {
         user: {
