@@ -105,21 +105,18 @@ function normalizeProfileData(raw, requestedUsername) {
 }
 
 async function readProfileAndLatestTwoReels(page, username, profileUrl) {
-  // Mirrors scrape-instagram-profile-data.js:
-  // open the /reels/ page once, then read followers and Reel tile view counts
-  // from the rendered DOM without navigating into individual Reels.
-  const reelsPageUrl = new URL("reels/", profileUrl).toString();
-  const response = await page.goto(reelsPageUrl, {
+  // Step 1: open the main profile page first. The follower count is visible
+  // in the profile header, so capture it before navigating anywhere else.
+  const profileResponse = await page.goto(profileUrl, {
     waitUntil: "domcontentloaded",
     timeout: NAVIGATION_TIMEOUT_MS
   });
-
   await page.waitForTimeout(7000);
 
-  const extracted = await page.evaluate(() => {
+  const profilePageData = await page.evaluate(() => {
     const header = document.querySelector("header");
     const headerText = header?.innerText || "";
-    const followerCandidates = [
+    const candidates = [
       headerText,
       ...[...document.querySelectorAll('a[href*="/followers"]')].flatMap(link => [
         link.innerText || "",
@@ -129,41 +126,13 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       document.querySelector('meta[property="og:description"]')?.content || "",
       document.querySelector('meta[name="description"]')?.content || ""
     ];
-    const followerMatch = followerCandidates
+    const match = candidates
       .map(value => value.match(/([\d,.]+\s*[KMB]?)\s+followers?/i))
       .find(Boolean);
 
-    const links = [...document.querySelectorAll('a[href*="/reel/"]')];
-    const uniqueLinks = [
-      ...new Map(
-        links.map(link => [
-          link.href.split("?")[0],
-          link
-        ])
-      ).values()
-    ];
-
-    const reels = uniqueLinks.slice(0, 2).map(link => {
-      const icon = link.querySelector(
-        'svg[aria-label="View Count Icon"]'
-      );
-      const rawText = icon
-        ? icon.parentElement?.parentElement?.innerText || ""
-        : "";
-      const cleanedText = rawText
-        .replace(/View Count Icon/gi, "")
-        .trim();
-      const viewMatch = cleanedText.match(/[\d,.]+\s*[KMB]?/i);
-
-      return {
-        reelUrl: link.href,
-        displayedViews: viewMatch ? viewMatch[0].trim() : null
-      };
-    });
-
     return {
-      displayedFollowers: followerMatch ? followerMatch[1].replace(/\s+/g, "") : null,
-      followerDiagnostics: {
+      displayedFollowers: match ? match[1].replace(/\s+/g, "") : null,
+      diagnostics: {
         headerText: headerText.slice(0, 500),
         followerLinks: [...document.querySelectorAll('a[href*="/followers"]')].slice(0, 4).map(link => ({
           text: (link.innerText || "").slice(0, 160),
@@ -172,19 +141,45 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
         })),
         openGraphDescription: (document.querySelector('meta[property="og:description"]')?.content || "").slice(0, 300),
         metaDescription: (document.querySelector('meta[name="description"]')?.content || "").slice(0, 300),
-        followerCandidateCount: followerCandidates.length,
-        followerMatchFound: Boolean(followerMatch)
-      },
-      reels
+        followerCandidateCount: candidates.length,
+        followerMatchFound: Boolean(match)
+      }
     };
   });
 
-  const reels = extracted.reels.map(reel => {
+  // Step 2: after saving the follower count, open the Reels tab and extract
+  // the latest two Reel tiles and their displayed view counts.
+  const reelsPageUrl = new URL("reels/", profileUrl).toString();
+  const reelsResponse = await page.goto(reelsPageUrl, {
+    waitUntil: "domcontentloaded",
+    timeout: NAVIGATION_TIMEOUT_MS
+  });
+  await page.waitForTimeout(7000);
+
+  const reelTiles = await page.evaluate(() => {
+    const links = [...document.querySelectorAll('a[href*="/reel/"]')];
+    const uniqueLinks = [
+      ...new Map(links.map(link => [link.href.split("?")[0], link])).values()
+    ];
+
+    return uniqueLinks.slice(0, 2).map(link => {
+      const icon = link.querySelector('svg[aria-label="View Count Icon"]');
+      const rawText = icon ? icon.parentElement?.parentElement?.innerText || "" : "";
+      const cleanedText = rawText.replace(/View Count Icon/gi, "").trim();
+      const viewMatch = cleanedText.match(/[\d,.]+\s*[KMB]?/i);
+      return {
+        reelUrl: link.href,
+        displayedViews: viewMatch ? viewMatch[0].trim() : null
+      };
+    });
+  });
+
+  const reels = reelTiles.map(reel => {
     const pathParts = new URL(reel.reelUrl).pathname.split("/").filter(Boolean);
-    const shortcodeMatch = pathParts[0] === username ? pathParts[2] : pathParts[1];
+    const shortcode = pathParts[0] === "reel" ? pathParts[1] : null;
     const totalViews = parseInstagramCount(reel.displayedViews);
     return {
-      shortcode: shortcodeMatch?.[1] || null,
+      shortcode,
       url: reel.reelUrl,
       reelUrl: reel.reelUrl,
       displayedViews: reel.displayedViews,
@@ -193,15 +188,18 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     };
   });
 
-  const totalFollowers = parseInstagramCount(extracted.displayedFollowers);
+  const totalFollowers = parseInstagramCount(profilePageData.displayedFollowers);
   return {
-    response,
+    response: reelsResponse || profileResponse,
     profile: {
       username,
       followerCount: totalFollowers,
-      displayedFollowers: extracted.displayedFollowers,
+      displayedFollowers: profilePageData.displayedFollowers,
       totalFollowers
     },
+    followerDiagnostics: profilePageData.diagnostics,
+    profilePageUrl: profileUrl,
+    reelsPageUrl,
     reels
   };
 }
@@ -251,7 +249,7 @@ async function analyzeInstagramCompetitor(userId, input) {
     // Use the same page and extraction sequence as the proven local script.
     // The SaaS-specific adapter is only the user's encrypted saved session
     // loaded above; extraction remains on Instagram's rendered /reels/ grid.
-    const { response, profile, reels } = await readProfileAndLatestTwoReels(
+    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl } = await readProfileAndLatestTwoReels(
       page,
       target.username,
       target.profileUrl
@@ -283,10 +281,10 @@ async function analyzeInstagramCompetitor(userId, input) {
 
     console.info("[Competitor Analysis] follower extraction diagnostics", {
       username: target.username,
-      pageUrl: page.url(),
+      profilePageUrl,\n      reelsPageUrl,\n      pageUrl: page.url(),
       pageTitle: (await page.title()).slice(0, 160),
       followerCountFound: Number.isFinite(profile.followerCount),
-      diagnostics: extracted.followerDiagnostics
+      diagnostics: followerDiagnostics
     });
 
     console.info("[Competitor Analysis] local-script extraction completed", {
