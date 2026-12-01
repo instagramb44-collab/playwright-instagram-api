@@ -6,6 +6,20 @@ const NAVIGATION_TIMEOUT_MS = 45000;
 const MAX_REELS = 2;
 const USERNAME_PATTERN = /^[A-Za-z0-9._]{1,30}$/;
 
+function summarizeStorageState(state) {
+  const cookies = Array.isArray(state?.cookies) ? state.cookies : [];
+  const origins = Array.isArray(state?.origins) ? state.origins : [];
+  const instagramCookies = cookies.filter(cookie => /(^|\\.)instagram\\.com$/i.test(cookie.domain || ""));
+  return {
+    cookieCount: cookies.length,
+    instagramCookieCount: instagramCookies.length,
+    sessionCookiePresent: instagramCookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value)),
+    originCount: origins.length,
+    localStorageEntryCount: origins.reduce((total, origin) =>
+      total + (Array.isArray(origin.localStorage) ? origin.localStorage.length : 0), 0)
+  };
+}
+
 function logMemoryUsage(stage, username) {
   const memory = process.memoryUsage();
   console.info("[Competitor Analysis] memory checkpoint", {
@@ -132,19 +146,23 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     finalUrl: location.href,
     readyState: document.readyState,
     title: document.title,
-    bodyText: (document.body?.innerText || "").slice(0, 1000),
+    bodyTextLength: (document.body?.innerText || "").length,
+    loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(document.body?.innerText || ""),
     bodyChildCount: document.body?.children.length || 0,
     anchorCount: document.querySelectorAll("a[href]").length,
     iframeCount: document.querySelectorAll("iframe").length,
     appRootPresent: Boolean(document.querySelector("#react-root, [data-visualcompletion], main, [role='main']")),
     rootElementNames: [...(document.body?.children || [])].slice(0, 8).map(node => node.tagName.toLowerCase())
   }));
-  const profileStorageKeys = await page.evaluate(() => ({
-    localStorageKeys: Object.keys(localStorage),
-    sessionStorageKeys: Object.keys(sessionStorage)
+  const profileStorageSummary = await page.evaluate(() => ({
+    localStorageEntryCount: Object.keys(localStorage).length,
+    sessionStorageEntryCount: Object.keys(sessionStorage).length
   }));
-  const profileCookieMetadata = (await page.context().cookies("https://www.instagram.com"))
-    .map(({ name, domain, path, secure, httpOnly, sameSite }) => ({ name, domain, path, secure, httpOnly, sameSite }));
+  const profileCookieSummary = await page.context().cookies("https://www.instagram.com")
+    .then(cookies => ({
+      cookieCount: cookies.length,
+      sessionCookiePresent: cookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value))
+    }));
 
   // Restore the previous live behavior: navigate the same browser page from
   // the profile to /reels/, preserving the original Reel selectors and parser.
@@ -160,7 +178,8 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     finalUrl: location.href,
     readyState: document.readyState,
     title: document.title,
-    pageText: (document.body?.innerText || "").slice(0, 1200),
+    pageTextLength: (document.body?.innerText || "").length,
+    loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(document.body?.innerText || ""),
     bodyChildCount: document.body?.children.length || 0,
     rootElementNames: [...(document.body?.children || [])].slice(0, 8).map(node => node.tagName.toLowerCase()),
     appRootPresent: Boolean(document.querySelector("#react-root, [data-visualcompletion], main, [role='main']")),
@@ -171,12 +190,15 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     reelHrefSamples: [...document.querySelectorAll('a[href*="/reel/"]')].slice(0, 8).map(link => link.href),
     loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(document.body?.innerText || "")
   }));
-  const reelsStorageKeys = await page.evaluate(() => ({
-    localStorageKeys: Object.keys(localStorage),
-    sessionStorageKeys: Object.keys(sessionStorage)
+  const reelsStorageSummary = await page.evaluate(() => ({
+    localStorageEntryCount: Object.keys(localStorage).length,
+    sessionStorageEntryCount: Object.keys(sessionStorage).length
   }));
-  const reelsCookieMetadata = (await page.context().cookies("https://www.instagram.com"))
-    .map(({ name, domain, path, secure, httpOnly, sameSite }) => ({ name, domain, path, secure, httpOnly, sameSite }));
+  const reelsCookieSummary = await page.context().cookies("https://www.instagram.com")
+    .then(cookies => ({
+      cookieCount: cookies.length,
+      sessionCookiePresent: cookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value))
+    }));
 
   const extracted = await page.evaluate(() => {
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
@@ -234,18 +256,18 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       totalFollowers
     },
     followerDiagnostics: {
-      headerText: profileData.headerText,
+      displayedFollowersFound: Boolean(profileData.displayedFollowers),
       profilePageUrl: profileUrl,
       reelsPageUrl
     },
     profilePageUrl: profileUrl,
     reelsPageUrl,
     profilePageDiagnostics,
-    profileStorageKeys,
-    profileCookieMetadata,
+    profileStorageSummary,
+    profileCookieSummary,
     reelsPageDiagnostics,
-    reelsStorageKeys,
-    reelsCookieMetadata,
+    reelsStorageSummary,
+    reelsCookieSummary,
     reels
   };
 }
@@ -262,6 +284,10 @@ async function analyzeInstagramCompetitor(userId, input) {
   let browser;
   let context;
   let releaseSlot;
+  console.info("[Competitor Analysis] restored session state summary", {
+    username: target.username,
+    ...summarizeStorageState(storageState)
+  });
   logMemoryUsage("analysis-start", target.username);
   try {
     releaseSlot = acquireBrowserSlot("competitor-analysis");
@@ -338,11 +364,10 @@ async function analyzeInstagramCompetitor(userId, input) {
       username: target.username,
       profilePage: profilePageDiagnostics,
       reelsPage: reelsPageDiagnostics,
-      profileStorageKeys,
-      reelsStorageKeys,
-      profileCookieNames: profileCookieMetadata.map(cookie => cookie.name),
-      reelsCookieNames: reelsCookieMetadata.map(cookie => cookie.name),
-      sessionCookiePresent: reelsCookieMetadata.some(cookie => cookie.name === "sessionid")
+      profileStorageSummary,
+      reelsStorageSummary,
+      profileCookieSummary,
+      reelsCookieSummary
     });
     console.info("[Competitor Analysis] Reels page diagnostics", {
       username: target.username,
