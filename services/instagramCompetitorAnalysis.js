@@ -163,6 +163,18 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
 
     return {
       displayedFollowers: followerMatch ? followerMatch[1].replace(/\s+/g, "") : null,
+      followerDiagnostics: {
+        headerText: headerText.slice(0, 500),
+        followerLinks: [...document.querySelectorAll('a[href*="/followers"]')].slice(0, 4).map(link => ({
+          text: (link.innerText || "").slice(0, 160),
+          ariaLabel: (link.getAttribute("aria-label") || "").slice(0, 160),
+          title: (link.getAttribute("title") || "").slice(0, 160)
+        })),
+        openGraphDescription: (document.querySelector('meta[property="og:description"]')?.content || "").slice(0, 300),
+        metaDescription: (document.querySelector('meta[name="description"]')?.content || "").slice(0, 300),
+        followerCandidateCount: followerCandidates.length,
+        followerMatchFound: Boolean(followerMatch)
+      },
       reels
     };
   });
@@ -268,6 +280,14 @@ async function analyzeInstagramCompetitor(userId, input) {
     if (!hasProfileData) {
       throw createHttpError(422, "INSTAGRAM_PROFILE_DATA_UNAVAILABLE", "Instagram did not provide profile details. The account may be private, unavailable, or temporarily restricted.");
     }
+
+    console.info("[Competitor Analysis] follower extraction diagnostics", {
+      username: target.username,
+      pageUrl: page.url(),
+      pageTitle: (await page.title()).slice(0, 160),
+      followerCountFound: Number.isFinite(profile.followerCount),
+      diagnostics: extracted.followerDiagnostics
+    });
 
     console.info("[Competitor Analysis] local-script extraction completed", {
       username: target.username,
