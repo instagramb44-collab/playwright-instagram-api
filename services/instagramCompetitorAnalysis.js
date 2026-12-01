@@ -128,6 +128,24 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     };
   });
 
+  const profilePageDiagnostics = await page.evaluate(() => ({
+    finalUrl: location.href,
+    readyState: document.readyState,
+    title: document.title,
+    bodyText: (document.body?.innerText || "").slice(0, 1000),
+    bodyChildCount: document.body?.children.length || 0,
+    anchorCount: document.querySelectorAll("a[href]").length,
+    iframeCount: document.querySelectorAll("iframe").length,
+    appRootPresent: Boolean(document.querySelector("#react-root, [data-visualcompletion], main, [role='main']")),
+    rootElementNames: [...(document.body?.children || [])].slice(0, 8).map(node => node.tagName.toLowerCase())
+  }));
+  const profileStorageKeys = await page.evaluate(() => ({
+    localStorageKeys: Object.keys(localStorage),
+    sessionStorageKeys: Object.keys(sessionStorage)
+  }));
+  const profileCookieMetadata = (await page.context().cookies("https://www.instagram.com"))
+    .map(({ name, domain, path, secure, httpOnly, sameSite }) => ({ name, domain, path, secure, httpOnly, sameSite }));
+
   // Keep the previously working Reel extraction flow unchanged: open /reels/
   // in a fresh page and use the original Reel tile selectors and view-count logic.
   const reelsPage = await page.context().newPage();
@@ -140,17 +158,26 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
   await reelsPage.waitForTimeout(7000);
 
   const reelsPageDiagnostics = await reelsPage.evaluate(() => ({
+    finalUrl: location.href,
+    readyState: document.readyState,
     title: document.title,
     pageText: (document.body?.innerText || "").slice(0, 1200),
+    bodyChildCount: document.body?.children.length || 0,
+    rootElementNames: [...(document.body?.children || [])].slice(0, 8).map(node => node.tagName.toLowerCase()),
+    appRootPresent: Boolean(document.querySelector("#react-root, [data-visualcompletion], main, [role='main']")),
+    iframeCount: document.querySelectorAll("iframe").length,
     reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
     reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length,
     totalAnchorCount: document.querySelectorAll("a[href]").length,
-    reelHrefSamples: [...document.querySelectorAll('a[href*="/reel/"]')]
-      .slice(0, 8)
-      .map(link => link.href),
-    loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i
-      .test(document.body?.innerText || "")
+    reelHrefSamples: [...document.querySelectorAll('a[href*="/reel/"]')].slice(0, 8).map(link => link.href),
+    loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(document.body?.innerText || "")
   }));
+  const reelsStorageKeys = await reelsPage.evaluate(() => ({
+    localStorageKeys: Object.keys(localStorage),
+    sessionStorageKeys: Object.keys(sessionStorage)
+  }));
+  const reelsCookieMetadata = (await reelsPage.context().cookies("https://www.instagram.com"))
+    .map(({ name, domain, path, secure, httpOnly, sameSite }) => ({ name, domain, path, secure, httpOnly, sameSite }));
 
   const extracted = await reelsPage.evaluate(() => {
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
@@ -214,7 +241,12 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     },
     profilePageUrl: profileUrl,
     reelsPageUrl,
+    profilePageDiagnostics,
+    profileStorageKeys,
+    profileCookieMetadata,
     reelsPageDiagnostics,
+    reelsStorageKeys,
+    reelsCookieMetadata,
     reels
   };
 }
@@ -264,7 +296,7 @@ async function analyzeInstagramCompetitor(userId, input) {
     // Use the same page and extraction sequence as the proven local script.
     // The SaaS-specific adapter is only the user's encrypted saved session
     // loaded above; extraction remains on Instagram's rendered /reels/ grid.
-    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl, reelsPageDiagnostics } = await readProfileAndLatestTwoReels(
+    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl, profilePageDiagnostics, profileStorageKeys, profileCookieMetadata, reelsPageDiagnostics, reelsStorageKeys, reelsCookieMetadata } = await readProfileAndLatestTwoReels(
       page,
       target.username,
       target.profileUrl
@@ -302,6 +334,16 @@ async function analyzeInstagramCompetitor(userId, input) {
       pageTitle: (await page.title()).slice(0, 160),
       followerCountFound: Number.isFinite(profile.followerCount),
       diagnostics: followerDiagnostics
+    });
+    console.info("[Competitor Analysis] browser session diagnostics", {
+      username: target.username,
+      profilePage: profilePageDiagnostics,
+      reelsPage: reelsPageDiagnostics,
+      profileStorageKeys,
+      reelsStorageKeys,
+      profileCookieNames: profileCookieMetadata.map(cookie => cookie.name),
+      reelsCookieNames: reelsCookieMetadata.map(cookie => cookie.name),
+      sessionCookiePresent: reelsCookieMetadata.some(cookie => cookie.name === "sessionid")
     });
     console.info("[Competitor Analysis] Reels page diagnostics", {
       username: target.username,
