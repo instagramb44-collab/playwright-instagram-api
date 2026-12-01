@@ -139,6 +139,19 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
 
   await reelsPage.waitForTimeout(7000);
 
+  const reelsPageDiagnostics = await reelsPage.evaluate(() => ({
+    title: document.title,
+    pageText: (document.body?.innerText || "").slice(0, 1200),
+    reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
+    reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length,
+    totalAnchorCount: document.querySelectorAll("a[href]").length,
+    reelHrefSamples: [...document.querySelectorAll('a[href*="/reel/"]')]
+      .slice(0, 8)
+      .map(link => link.href),
+    loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i
+      .test(document.body?.innerText || "")
+  }));
+
   const extracted = await reelsPage.evaluate(() => {
     const links = [...document.querySelectorAll('a[href*="/reel/"]')];
     const uniqueLinks = [
@@ -201,6 +214,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     },
     profilePageUrl: profileUrl,
     reelsPageUrl,
+    reelsPageDiagnostics,
     reels
   };
 }
@@ -250,7 +264,7 @@ async function analyzeInstagramCompetitor(userId, input) {
     // Use the same page and extraction sequence as the proven local script.
     // The SaaS-specific adapter is only the user's encrypted saved session
     // loaded above; extraction remains on Instagram's rendered /reels/ grid.
-    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl } = await readProfileAndLatestTwoReels(
+    const { response, profile, reels, followerDiagnostics, profilePageUrl, reelsPageUrl, reelsPageDiagnostics } = await readProfileAndLatestTwoReels(
       page,
       target.username,
       target.profileUrl
@@ -288,6 +302,12 @@ async function analyzeInstagramCompetitor(userId, input) {
       pageTitle: (await page.title()).slice(0, 160),
       followerCountFound: Number.isFinite(profile.followerCount),
       diagnostics: followerDiagnostics
+    });
+    console.info("[Competitor Analysis] Reels page diagnostics", {
+      username: target.username,
+      responseStatus: response?.status() ?? null,
+      pageUrl: reelsPageUrl,
+      ...reelsPageDiagnostics
     });
 
     console.info("[Competitor Analysis] local-script extraction completed", {
