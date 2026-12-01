@@ -120,7 +120,31 @@ async function fetchCompetitorAnalysisById(userId, historyId) {
   return Array.isArray(rows) ? rows[0] || null : null;
 }
 
+
+async function failStaleCompetitorAnalyses(olderThanMinutes = 10) {
+  const minutes = Number.isFinite(olderThanMinutes)
+    ? Math.min(60, Math.max(5, Math.floor(olderThanMinutes)))
+    : 10;
+  const cutoff = new Date(Date.now() - minutes * 60 * 1000).toISOString();
+  const query = new URLSearchParams({
+    status: "eq.processing",
+    started_at: "lt." + cutoff
+  });
+  const rows = await platformRequest("competitor_analysis_history?" + query.toString(), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      status: "failed",
+      error_message: "Analysis was interrupted before completion. Please run the analysis again.",
+      completed_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    })
+  });
+  return Array.isArray(rows) ? rows.length : 0;
+}
+
 module.exports = {
+  failStaleCompetitorAnalyses,
   createCompetitorAnalysisHistory,
   updateCompetitorAnalysisHistory,
   fetchCompetitorAnalysisHistory,
