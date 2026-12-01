@@ -39,7 +39,7 @@ const ALLOWED_ORIGINS = new Set([
 // Vercel creates a new deployment hostname for each preview deployment.
 const isAllowedOrigin = (origin) =>
   ALLOWED_ORIGINS.has(origin) ||
-  /^https:\/\/reeldata-platform-9ug5-[a-z0-9-]+-instagramb44-8528\.vercel\.app$/.test(origin);
+  /^https:\/\/reeldata-platform-[a-z0-9-]+-instagramb44-8528\.vercel\.app$/.test(origin);
 
 app.use((req, res, next) => {
   const origin = req.get("origin");
