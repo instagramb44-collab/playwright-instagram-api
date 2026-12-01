@@ -279,6 +279,15 @@ async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []
     // Continue with links already extracted from the profile page.
   }
 
+  const reelsPageDiagnostics = await page.evaluate(() => ({
+    title: (document.title || "").slice(0, 120),
+    pathname: location.pathname,
+    hasLoginForm: Boolean(document.querySelector('input[name="username"]')),
+    hasChallengeText: /challenge|confirm it.s you|suspicious login/i.test(document.body?.innerText || ""),
+    reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
+    reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length
+  })).catch(() => ({ unavailable: true }));
+
   const fallbackLinks = Array.isArray(profileReels)
     ? profileReels
         .filter(item => item && typeof item.shortcode === "string" && /^[A-Za-z0-9_-]+$/.test(item.shortcode))
@@ -286,6 +295,13 @@ async function readLatestTwoReelsFromProfile(page, profileUrl, profileReels = []
     : [];
   const unique = [...new Map([...gridLinks, ...fallbackLinks].map(item => [item.shortcode, item])).values()]
     .slice(0, MAX_REELS);
+
+  console.info("[Competitor Analysis] reels extraction diagnostics", {
+    profileFallbackCount: fallbackLinks.length,
+    reelsGridCount: gridLinks.length,
+    selectedCount: unique.length,
+    ...reelsPageDiagnostics
+  });
 
   // Match the locally tested script: open each of the two newest Reel links
   // and read the text surrounding Instagram's View Count Icon.
@@ -359,6 +375,24 @@ async function analyzeInstagramCompetitor(userId, input) {
 
     // Give Instagram client-side profile and Reel grid hydration time to run.
     await page.waitForTimeout(1800);
+    const profileDiagnostics = await page.evaluate(() => ({
+      title: (document.title || "").slice(0, 120),
+      pathname: location.pathname,
+      hasLoginForm: Boolean(document.querySelector('input[name="username"]')),
+      hasChallengeText: /challenge|confirm it.s you|suspicious login/i.test(document.body?.innerText || ""),
+      reelAnchorCount: document.querySelectorAll('a[href*="/reel/"]').length,
+      reelsAnchorCount: document.querySelectorAll('a[href*="/reels/"]').length,
+      scriptCount: document.scripts.length,
+      totalScriptChars: [...document.scripts].reduce((sum, script) => sum + (script.textContent || "").length, 0),
+      metaDescriptionLength: document.querySelector('meta[property="og:description"]')?.content?.length || 0
+    })).catch(() => ({ unavailable: true }));
+    const sessionCookies = await context.cookies("https://www.instagram.com").catch(() => []);
+    console.info("[Competitor Analysis] profile page diagnostics", {
+      username: target.username,
+      httpStatus: status ?? null,
+      hasSessionCookie: sessionCookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value)),
+      ...profileDiagnostics
+    });
     await page.locator('a[href*="/reel/"]').first()
       .waitFor({ state: "attached", timeout: 2500 }).catch(() => {});
     // Step 1: read the profile header and follower count before opening Reels.
