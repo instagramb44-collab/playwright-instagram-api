@@ -4,7 +4,16 @@ const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
+const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
+const {
+  createCompetitorAnalysisHistory,
+  updateCompetitorAnalysisHistory,
+  fetchCompetitorAnalysisHistory,
+  fetchCompetitorAnalysisById,
+  failStaleCompetitorAnalyses
+} = require("./services/competitorAnalysisHistoryStore");
 const { loadStorageState } = require("./services/instagramConnectionStore");
+const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./services/creatorLookupHistoryStore");
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
 const {
   startLoginSession,
@@ -21,12 +30,20 @@ const PORT = process.env.PORT || 3000;
 const ALLOWED_ORIGINS = new Set([
   "https://reeldata-platform65.vercel.app",
   "https://reeldata-platform-9ug5.vercel.app",
+  "https://reeldata-platform6544.vercel.app",
+  "https://reeldata-platform-6olvqsrwn-instagramb44-8528.vercel.app",
   "http://localhost:5173"
 ]);
 
+// Allow preview deployments belonging to this ReelData Vercel project only.
+// Vercel creates a new deployment hostname for each preview deployment.
+const isAllowedOrigin = (origin) =>
+  ALLOWED_ORIGINS.has(origin) ||
+  /^https:\/\/reeldata-platform-[a-z0-9-]+-instagramb44-8528\.vercel\.app$/.test(origin);
+
 app.use((req, res, next) => {
   const origin = req.get("origin");
-  if (origin && ALLOWED_ORIGINS.has(origin)) {
+  if (origin && isAllowedOrigin(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
@@ -34,7 +51,7 @@ app.use((req, res, next) => {
   }
 
   if (req.method === "OPTIONS") {
-    if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    if (origin && !isAllowedOrigin(origin)) {
       return res.sendStatus(403);
     }
     return res.sendStatus(204);
@@ -195,6 +212,127 @@ app.post("/api/instagram/reel/profile", requireSupabaseUser, async (req, res, ne
   }
 });
 
+
+// Analyze a public Instagram competitor profile using the signed-in user's
+// saved Instagram browser session. Persist each run under the verified Platform user.
+app.post("/api/competitor-analysis", requireSupabaseUser, async (req, res, next) => {
+  let historyId;
+  try {
+    const input = req.body?.username ?? req.body?.profileUrl ?? req.body?.url;
+    const target = normalizeInstagramProfileInput(input);
+    if (!target) {
+      const validationError = new Error("Enter a valid Instagram username or profile URL.");
+      validationError.status = 400;
+      validationError.code = "INVALID_INSTAGRAM_PROFILE";
+      throw validationError;
+    }
+    const history = await createCompetitorAnalysisHistory(req.user.id, target);
+    historyId = history.id;
+    await updateCompetitorAnalysisHistory(req.user.id, historyId, {
+      status: "processing",
+      started_at: new Date().toISOString()
+    });
+
+    const result = await analyzeInstagramCompetitor(req.user.id, target.username);
+    const { reels, ...profileData } = result;
+    const extractedReels = Array.isArray(reels) ? reels : [];
+    const extractionStatus = extractedReels.length > 0 ? "completed" : "partially_completed";
+    await updateCompetitorAnalysisHistory(req.user.id, historyId, {
+      status: extractionStatus,
+      profile_data: profileData,
+      reels_data: extractedReels,
+      error_message: extractedReels.length > 0
+        ? null
+        : "Profile details were retrieved, but no Reel items could be extracted. Instagram may have withheld the Reel grid or the extraction was incomplete.",
+      completed_at: new Date().toISOString()
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ ...result, analysisId: historyId });
+  } catch (error) {
+    if (historyId) {
+      await updateCompetitorAnalysisHistory(req.user.id, historyId, {
+        status: "failed",
+        error_message: (error.message || "Competitor analysis failed.").slice(0, 500),
+        completed_at: new Date().toISOString()
+      }).catch((historyError) => {
+        console.error("[Competitor Analysis] Failed to update history status:", historyError.message);
+      });
+    }
+    return next(error);
+  }
+});
+
+app.get("/api/competitor-analysis/history", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, 100)
+      : 50;
+    const items = await fetchCompetitorAnalysisHistory(req.user.id, limit);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ items });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+
+// Return one saved analysis only when it belongs to the authenticated Platform user.
+// Keep this before other parameterized competitor routes.
+async function handleCompetitorAnalysisDetail(req, res, next) {
+  try {
+    const item = await fetchCompetitorAnalysisById(req.user.id, req.params.analysisId);
+    if (!item) return res.status(404).json({ error: "Competitor analysis not found." });
+    const profileData = item.profile_data && typeof item.profile_data === "object"
+      ? item.profile_data
+      : null;
+    const reels = Array.isArray(item.reels_data) ? item.reels_data : [];
+    const payload = {
+      id: item.id,
+      analysisId: item.id,
+      userId: item.user_id,
+      targetUsername: item.target_username,
+      targetProfileUrl: item.profile_url,
+      status: item.status,
+      createdAt: item.created_at,
+      updatedAt: item.updated_at,
+      startedAt: item.started_at,
+      completedAt: item.completed_at,
+      errorMessage: item.error_message,
+      warningMessage: item.status === "partially_completed" ? item.error_message : null,
+      profile: profileData ? {
+        ...profileData,
+        username: profileData.username || item.target_username,
+        profileUrl: profileData.profileUrl || item.profile_url
+      } : null,
+      reels,
+      reelsCount: reels.length
+    };
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(payload);
+  } catch (error) {
+    return next(error);
+  }
+}
+
+app.get("/api/competitor-analysis/:analysisId", requireSupabaseUser, handleCompetitorAnalysisDetail);
+// Backward-compatible plural alias used by older frontend builds.
+app.get("/api/competitor-analyses/:analysisId", requireSupabaseUser, handleCompetitorAnalysisDetail);
+
+// History is server-only and scoped to the verified Platform Supabase user.
+app.get("/api/creator-lookups/history", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, 200)
+      : 200;
+    const items = await fetchCreatorLookupHistory(req.user.id, limit);
+    return res.json({ items });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 // Find Creator runs each lookup synchronously and returns final results only.
 // Lookups are sequential because the Render service has one shared Chromium slot.
 app.post("/api/jobs", requireSupabaseUser, async (req, res) => {
@@ -258,8 +396,11 @@ app.post("/api/jobs", requireSupabaseUser, async (req, res) => {
     }
   }
 
+  const batchId = randomUUID();
+  await saveCreatorLookupHistory(req.user.id, results, batchId);
+
   return res.status(200).json({
-    jobId: randomUUID(),
+    jobId: batchId,
     total: results.length,
     results
   });
@@ -292,6 +433,26 @@ app.use((error, req, res, next) => {
 
 const server = http.createServer(app);
 attachReelLookupWebSocket(server, ALLOWED_ORIGINS);
+
+// A previous Render process may have been OOM-killed while a history row was
+// processing. Recover interrupted rows at startup and periodically while the
+// service is running. Normal analyses complete well inside this three-minute
+// safety window; this also prevents history rows staying Processing forever.
+const STALE_COMPETITOR_ANALYSIS_MINUTES = 3;
+async function recoverStaleCompetitorAnalyses() {
+  try {
+    const count = await failStaleCompetitorAnalyses(STALE_COMPETITOR_ANALYSIS_MINUTES);
+    if (count) {
+      console.warn("[Competitor Analysis] marked interrupted analyses as failed", { count });
+    }
+  } catch (error) {
+    console.error("[Competitor Analysis] stale history recovery failed", error.message);
+  }
+}
+recoverStaleCompetitorAnalyses();
+const staleAnalysisRecoveryTimer = setInterval(recoverStaleCompetitorAnalyses, 60 * 1000);
+staleAnalysisRecoveryTimer.unref();
+
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`ReelData API running on port ${PORT}`);
 });

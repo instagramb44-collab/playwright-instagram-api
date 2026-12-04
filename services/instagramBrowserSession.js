@@ -8,10 +8,10 @@ const VIEWPORT = { width: 1280, height: 800 };
 
 // Each user gets one interactive login session. Keep a small process-wide
 // ceiling because Chromium is memory-intensive on the Render Free instance.
-const DEFAULT_MAX_ACTIVE_SESSIONS = 2;
+const DEFAULT_MAX_ACTIVE_SESSIONS = 1;
 const configuredMax = Number.parseInt(process.env.MAX_ACTIVE_INSTAGRAM_SESSIONS || "", 10);
 const MAX_ACTIVE_SESSIONS =
-  Number.isInteger(configuredMax) && configuredMax >= 2 && configuredMax <= 4
+  Number.isInteger(configuredMax) && configuredMax >= 1 && configuredMax <= 4
     ? configuredMax
     : DEFAULT_MAX_ACTIVE_SESSIONS;
 
@@ -29,7 +29,7 @@ function withStartLock(operation) {
 const expirySweep = setInterval(() => {
   const now = Date.now();
   for (const [id, session] of sessions) {
-    if (now - session.createdAt > SESSION_TTL_MS) {
+    if (now - session.lastActivityAt > SESSION_TTL_MS) {
       closeSession(id).catch(() => {});
     }
   }
@@ -39,10 +39,13 @@ expirySweep.unref();
 function getOwnedSession(sessionId, userId) {
   const session = sessions.get(sessionId);
   if (!session || session.userId !== userId) return null;
-  if (Date.now() - session.createdAt > SESSION_TTL_MS) {
+  if (Date.now() - session.lastActivityAt > SESSION_TTL_MS) {
     closeSession(sessionId).catch(() => {});
     return null;
   }
+  // Frame polling and user input refresh the idle timeout. A browser that is
+  // genuinely being used stays available; an abandoned login is reclaimed.
+  session.lastActivityAt = Date.now();
   return session;
 }
 
@@ -177,6 +180,7 @@ async function startLoginSession(userId) {
       context,
       page,
       createdAt: Date.now(),
+      lastActivityAt: Date.now(),
       releaseSlot
     });
 
