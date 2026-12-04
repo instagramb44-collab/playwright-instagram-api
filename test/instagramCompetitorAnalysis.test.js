@@ -77,3 +77,12 @@ test("parses Instagram abbreviated Reel view counts", () => {
   assert.equal(parseInstagramCount(""), null);
   assert.equal(parseInstagramCount(null), null);
 });
+
+
+test("normalizes Reel publish timestamps without inventing missing values", () => {
+  const { normalizePublishedAt } = require("../services/instagramCompetitorAnalysis");
+  assert.equal(normalizePublishedAt("2026-12-01T08:30:00Z"), "2026-12-01T08:30:00.000Z");
+  assert.equal(normalizePublishedAt("1764577800"), new Date(1764577800 * 1000).toISOString());
+  assert.equal(normalizePublishedAt(null), null);
+  assert.equal(normalizePublishedAt("not-a-date"), null);
+});
