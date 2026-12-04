@@ -93,6 +93,72 @@ function parseInstagramCount(value) {
   return Number.isFinite(count) ? Math.round(count) : null;
 }
 
+function normalizePublishedAt(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const trimmed = value.trim();
+  const numeric = /^\\d+(?:\\.\\d+)?$/.test(trimmed) ? Number(trimmed) : null;
+  const date = numeric !== null
+    ? new Date(numeric < 1e12 ? numeric * 1000 : numeric)
+    : new Date(trimmed);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+async function readReelPublishedAt(page, reelUrl) {
+  try {
+    await page.goto(reelUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: NAVIGATION_TIMEOUT_MS
+    });
+    await page.waitForTimeout(1500);
+
+    const rawPublishedAt = await page.evaluate(() => {
+      const timeValue = document.querySelector("time[datetime]")?.getAttribute("datetime");
+      if (timeValue) return timeValue;
+
+      const metaValue =
+        document.querySelector('meta[property="article:published_time"]')?.getAttribute("content") ||
+        document.querySelector('meta[name="datePublished"]')?.getAttribute("content");
+      if (metaValue) return metaValue;
+
+      const findPublishedDate = value => {
+        if (!value || typeof value !== "object") return null;
+        if (Array.isArray(value)) {
+          for (const item of value) {
+            const found = findPublishedDate(item);
+            if (found) return found;
+          }
+          return null;
+        }
+        for (const key of ["datePublished", "uploadDate"]) {
+          if (typeof value[key] === "string" && value[key].trim()) {
+            return value[key].trim();
+          }
+        }
+        for (const nested of Object.values(value)) {
+          const found = findPublishedDate(nested);
+          if (found) return found;
+        }
+        return null;
+      };
+
+      for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+        try {
+          const found = findPublishedDate(JSON.parse(script.textContent || "null"));
+          if (found) return found;
+        } catch {
+          // Ignore malformed JSON-LD and continue checking other sources.
+        }
+      }
+      return null;
+    });
+
+    return normalizePublishedAt(rawPublishedAt);
+  } catch {
+    // Timestamp extraction is optional; never fail the proven views/profile extraction.
+    return null;
+  }
+}
+
 function normalizeProfileData(raw, requestedUsername) {
   if (!raw || typeof raw !== "object") return null;
   const user = raw.user || raw;
@@ -242,9 +308,24 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       reelUrl: reel.reelUrl,
       displayedViews: reel.displayedViews,
       viewCount: totalViews,
-      totalViews
+      totalViews,
+      publishedAt: null
     };
   });
+
+  // Enrich the already-extracted two Reel records with their publish timestamps.
+  // This uses a separate page so the proven profile/grid extraction page and
+  // its existing selectors, navigation order, and view-count results stay intact.
+  if (reels.length > 0) {
+    const timestampPage = await page.context().newPage();
+    try {
+      for (const reel of reels) {
+        reel.publishedAt = await readReelPublishedAt(timestampPage, reel.reelUrl);
+      }
+    } finally {
+      await timestampPage.close().catch(() => {});
+    }
+  }
 
   const totalFollowers = parseInstagramCount(profileData.displayedFollowers);
   return {
@@ -415,5 +496,6 @@ module.exports = {
   analyzeInstagramCompetitor,
   normalizeInstagramProfileInput,
   normalizeProfileData,
-  parseInstagramCount
+  parseInstagramCount,
+  normalizePublishedAt
 };
