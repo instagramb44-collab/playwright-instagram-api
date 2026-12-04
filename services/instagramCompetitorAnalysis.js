@@ -109,52 +109,20 @@ async function readReelPublishedAt(page, reelUrl) {
       waitUntil: "domcontentloaded",
       timeout: NAVIGATION_TIMEOUT_MS
     });
-    await page.waitForTimeout(1500);
+    // Match the proven local pipeline: wait for Instagram's Reel page, then
+    // read its rendered <time datetime="..."> publishing timestamp.
+    await page.waitForTimeout(4000);
 
-    const rawPublishedAt = await page.evaluate(() => {
-      const timeValue = document.querySelector("time[datetime]")?.getAttribute("datetime");
-      if (timeValue) return timeValue;
-
-      const metaValue =
-        document.querySelector('meta[property="article:published_time"]')?.getAttribute("content") ||
-        document.querySelector('meta[name="datePublished"]')?.getAttribute("content");
-      if (metaValue) return metaValue;
-
-      const findPublishedDate = value => {
-        if (!value || typeof value !== "object") return null;
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            const found = findPublishedDate(item);
-            if (found) return found;
-          }
-          return null;
-        }
-        for (const key of ["datePublished", "uploadDate"]) {
-          if (typeof value[key] === "string" && value[key].trim()) {
-            return value[key].trim();
-          }
-        }
-        for (const nested of Object.values(value)) {
-          const found = findPublishedDate(nested);
-          if (found) return found;
-        }
-        return null;
-      };
-
-      for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-        try {
-          const found = findPublishedDate(JSON.parse(script.textContent || "null"));
-          if (found) return found;
-        } catch {
-          // Ignore malformed JSON-LD and continue checking other sources.
-        }
-      }
-      return null;
+    const postedDate = await page.evaluate(() => {
+      const timeElement = document.querySelector("time[datetime]");
+      return timeElement
+        ? timeElement.getAttribute("datetime")
+        : null;
     });
 
-    return normalizePublishedAt(rawPublishedAt);
+    return normalizePublishedAt(postedDate);
   } catch {
-    // Timestamp extraction is optional; never fail the proven views/profile extraction.
+    // Timestamp extraction is optional; never fail follower/view extraction.
     return null;
   }
 }
