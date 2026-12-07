@@ -83,16 +83,6 @@ function parseInstagramCount(value) {
   return Number.isFinite(count) ? Math.round(count) : null;
 }
 
-function normalizePublishedAt(value) {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const trimmed = value.trim();
-  const numeric = /^\d+(?:\.\d+)?$/.test(trimmed) ? Number(trimmed) : null;
-  const date = numeric !== null
-    ? new Date(numeric < 1e12 ? numeric * 1000 : numeric)
-    : new Date(trimmed);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-}
-
 function normalizeProfileData(raw, requestedUsername) {
   if (!raw || typeof raw !== "object") return null;
   const user = raw.user || raw;
@@ -151,11 +141,18 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       const firstTwoHaveViews = uniqueLinks.slice(0, 2).length === 2 &&
         uniqueLinks.slice(0, 2).every(link => {
           const icon = link.querySelector('svg[aria-label="View Count Icon"]');
-          const rawText = icon
-            ? icon.parentElement?.parentElement?.innerText || ""
-            : "";
-          const cleanedText = rawText.replace(/View Count Icon/gi, "").trim();
-          return /[\\d,.]+\\s*[KMB]?/i.test(cleanedText);
+          const candidates = [];
+          if (icon) {
+            let node = icon.parentElement;
+            for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
+              candidates.push(node.innerText || node.textContent || "");
+            }
+          }
+          candidates.push(link.innerText || "");
+          return candidates.some(raw => {
+            const text = raw.replace(/View Count Icon/gi, " ").trim();
+            return /(?:^|\\s)[\\d][\\d,.]*(?:\\s*[KMB])?(?=\\s|$)/i.test(text);
+          });
         });
 
       return hasFollowers && firstTwoHaveViews;
@@ -223,16 +220,25 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     ];
 
     const reels = uniqueLinks.slice(0, 2).map(link => {
-      const icon = link.querySelector(
-        'svg[aria-label="View Count Icon"]'
-      );
-      const rawText = icon
-        ? icon.parentElement?.parentElement?.innerText || ""
-        : "";
-      const cleanedText = rawText
-        .replace(/View Count Icon/gi, "")
-        .trim();
-      const viewMatch = cleanedText.match(/[\d,.]+\s*[KMB]?/i);
+      const icon = link.querySelector('svg[aria-label="View Count Icon"]');
+      const candidates = [];
+      if (icon) {
+        let node = icon.parentElement;
+        for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
+          candidates.push(node.innerText || node.textContent || "");
+        }
+      }
+      candidates.push(link.innerText || "");
+
+      let displayedViews = null;
+      for (const raw of candidates) {
+        const text = raw.replace(/View Count Icon/gi, " ").trim();
+        const match = text.match(/(?:^|\\s)([\\d][\\d,.]*(?:\\s*[KMB])?)(?=\\s|$)/i);
+        if (match) {
+          displayedViews = match[1].trim();
+          break;
+        }
+      }
 
       return {
         reelUrl: link.href,
@@ -254,7 +260,6 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       displayedViews: reel.displayedViews,
       viewCount: totalViews,
       totalViews,
-      publishedAt: null
     };
   });
 
@@ -430,5 +435,4 @@ module.exports = {
   normalizeInstagramProfileInput,
   normalizeProfileData,
   parseInstagramCount,
-  normalizePublishedAt
 };
