@@ -93,30 +93,6 @@ function normalizePublishedAt(value) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
-async function readReelPublishedAt(page, reelUrl) {
-  try {
-    await page.goto(reelUrl, {
-      waitUntil: "domcontentloaded",
-      timeout: NAVIGATION_TIMEOUT_MS
-    });
-    // Match the proven local pipeline: wait for Instagram's Reel page, then
-    // read its rendered <time datetime="..."> publishing timestamp.
-    await page.waitForTimeout(4000);
-
-    const postedDate = await page.evaluate(() => {
-      const timeElement = document.querySelector("time[datetime]");
-      return timeElement
-        ? timeElement.getAttribute("datetime")
-        : null;
-    });
-
-    return normalizePublishedAt(postedDate);
-  } catch {
-    // Timestamp extraction is optional; never fail follower/view extraction.
-    return null;
-  }
-}
-
 function normalizeProfileData(raw, requestedUsername) {
   if (!raw || typeof raw !== "object") return null;
   const user = raw.user || raw;
@@ -188,6 +164,8 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       cookieCount: cookies.length,
       sessionCookiePresent: cookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value))
     }));
+
+  logMemoryUsage("profile-loaded", username);
 
   // Restore the previous live behavior: navigate the same browser page from
   // the profile to /reels/, preserving the original Reel selectors and parser.
@@ -273,19 +251,9 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     };
   });
 
-  // Enrich the already-extracted two Reel records with their publish timestamps.
-  // This uses a separate page so the proven profile/grid extraction page and
-  // its existing selectors, navigation order, and view-count results stay intact.
-  if (reels.length > 0) {
-    const timestampPage = await page.context().newPage();
-    try {
-      for (const reel of reels) {
-        reel.publishedAt = await readReelPublishedAt(timestampPage, reel.reelUrl);
-      }
-    } finally {
-      await timestampPage.close().catch(() => {});
-    }
-  }
+  // Followers, Reel URLs, and view counts are all read from the already-loaded
+  // profile/Reels page. Do not visit individual Reel URLs or open another page.
+  logMemoryUsage("reels-grid-extracted", username);
 
   const totalFollowers = parseInstagramCount(profileData.displayedFollowers);
   return {
@@ -348,6 +316,7 @@ async function analyzeInstagramCompetitor(userId, input) {
         "--mute-audio"
       ]
     });
+    logMemoryUsage("browser-launched", target.username);
     context = await browser.newContext({
       storageState,
       viewport: { width: 1280, height: 800 },
@@ -355,6 +324,7 @@ async function analyzeInstagramCompetitor(userId, input) {
       locale: "en-US",
       reducedMotion: "reduce"
     });
+    logMemoryUsage("context-created", target.username);
     const page = await context.newPage();
 
     // Use the same page and extraction sequence as the proven local script.
