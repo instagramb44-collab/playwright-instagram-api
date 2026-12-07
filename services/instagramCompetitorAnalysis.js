@@ -148,10 +148,8 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     waitUntil: "domcontentloaded",
     timeout: NAVIGATION_TIMEOUT_MS
   });
-  // Restore the previously working profile hydration wait before reading followers.
-  await page.waitForTimeout(1800);
-  await page.locator('a[href*="/reel/"]').first()
-    .waitFor({ state: "attached", timeout: 2500 }).catch(() => {});
+  // Match the previously working live extraction wait for Instagram profile hydration.
+  await page.waitForTimeout(7000);
 
   const profileData = await page.evaluate(() => {
     const headerText = document.querySelector("header")?.innerText || "";
@@ -199,11 +197,8 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     timeout: NAVIGATION_TIMEOUT_MS
   });
 
-  // Restore the previously working Reels-grid readiness check. The same page
-  // stays on /reels/ while URLs and their visible view counts are read together.
-  await page.waitForTimeout(1400);
-  await page.locator('a[href*="/reel/"]').first()
-    .waitFor({ state: "attached", timeout: 3500 }).catch(() => {});
+  // Match the previously working live extraction wait so Instagram can hydrate the Reels grid.
+  await page.waitForTimeout(7000);
 
   const reelsPageDiagnostics = await page.evaluate(() => ({
     finalUrl: location.href,
