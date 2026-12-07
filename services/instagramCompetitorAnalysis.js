@@ -131,7 +131,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
         document.querySelector('meta[name="description"]')?.content || ""
       ];
       const hasFollowers = followerSources.some(value =>
-        /([\\d,.]+\\s*[KMB]?)\\s+followers?/i.test(value)
+        /([\d,.]+\s*[KMB]?)\s+followers?/i.test(value)
       );
 
       const links = [...document.querySelectorAll('a[href*="/reel/"]')];
@@ -151,7 +151,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
           candidates.push(link.innerText || "");
           return candidates.some(raw => {
             const text = raw.replace(/View Count Icon/gi, " ").trim();
-            return /(?:^|\\s)[\\d][\\d,.]*(?:\\s*[KMB])?(?=\\s|$)/i.test(text);
+            return /(?:^|\s)[\d][\d,.]*(?:\s*[KMB])?(?=\s|$)/i.test(text);
           });
         });
 
@@ -233,7 +233,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
       let displayedViews = null;
       for (const raw of candidates) {
         const text = raw.replace(/View Count Icon/gi, " ").trim();
-        const match = text.match(/(?:^|\\s)([\\d][\\d,.]*(?:\\s*[KMB])?)(?=\\s|$)/i);
+        const match = text.match(/(?:^|\s)([\d][\d,.]*(?:\s*[KMB])?)(?=\s|$)/i);
         if (match) {
           displayedViews = match[1].trim();
           break;
@@ -242,7 +242,7 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
 
       return {
         reelUrl: link.href,
-        displayedViews: viewMatch ? viewMatch[0].trim() : null
+        displayedViews
       };
     });
 
