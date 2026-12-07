@@ -86,7 +86,7 @@ function parseInstagramCount(value) {
 function normalizePublishedAt(value) {
   if (typeof value !== "string" || !value.trim()) return null;
   const trimmed = value.trim();
-  const numeric = /^\\d+(?:\\.\\d+)?$/.test(trimmed) ? Number(trimmed) : null;
+  const numeric = /^\d+(?:\.\d+)?$/.test(trimmed) ? Number(trimmed) : null;
   const date = numeric !== null
     ? new Date(numeric < 1e12 ? numeric * 1000 : numeric)
     : new Date(trimmed);
