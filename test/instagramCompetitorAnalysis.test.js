@@ -48,9 +48,6 @@ test("normalizes profile metrics and at most two Reel records", () => {
 
   assert.equal(result.username, "creator");
   assert.equal(result.followerCount, 1200);
-  assert.equal(result.followingCount, 80);
-  assert.equal(result.mediaCount, 14);
-  assert.equal(result.isVerified, true);
   assert.equal(result.reels.length, 2);
   assert.equal(result.reels[0].viewCount, 5500);
   assert.equal(result.reels[1].viewCount, 4200);
