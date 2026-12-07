@@ -127,8 +127,46 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     timeout: NAVIGATION_TIMEOUT_MS
   });
 
-  // Keep the proven local-script hydration wait.
-  await page.waitForTimeout(7000);
+  // Allow Instagram to begin rendering, then wait for the required data.
+  // The total wait after navigation is capped at 34 seconds.
+  const initialWaitMs = 3000 + Math.floor(Math.random() * 4001);
+  await page.waitForTimeout(initialWaitMs);
+
+  try {
+    await page.waitForFunction(() => {
+      const headerText = document.querySelector("header")?.innerText || "";
+      const followerSources = [
+        headerText,
+        document.querySelector('meta[property="og:description"]')?.content || "",
+        document.querySelector('meta[name="description"]')?.content || ""
+      ];
+      const hasFollowers = followerSources.some(value =>
+        /([\\d,.]+\\s*[KMB]?)\\s+followers?/i.test(value)
+      );
+
+      const links = [...document.querySelectorAll('a[href*="/reel/"]')];
+      const uniqueLinks = [
+        ...new Map(links.map(link => [link.href.split("?")[0], link])).values()
+      ];
+      const firstTwoHaveViews = uniqueLinks.slice(0, 2).length === 2 &&
+        uniqueLinks.slice(0, 2).every(link => {
+          const icon = link.querySelector('svg[aria-label="View Count Icon"]');
+          const rawText = icon
+            ? icon.parentElement?.parentElement?.innerText || ""
+            : "";
+          const cleanedText = rawText.replace(/View Count Icon/gi, "").trim();
+          return /[\\d,.]+\\s*[KMB]?/i.test(cleanedText);
+        });
+
+      return hasFollowers && firstTwoHaveViews;
+    }, {
+      timeout: 34000 - initialWaitMs,
+      polling: 500
+    });
+  } catch (error) {
+    // At the 34-second limit, continue with the existing extraction logic.
+    if (error.name !== "TimeoutError") throw error;
+  }
 
   const profileData = await page.evaluate(() => {
     const headerText = document.querySelector("header")?.innerText || "";
