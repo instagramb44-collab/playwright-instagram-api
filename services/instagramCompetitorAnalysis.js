@@ -31,16 +31,6 @@ function logMemoryUsage(stage, username) {
   });
 }
 
-async function installLightweightResourcePolicy(context) {
-  await context.route("**/*", async route => {
-    const resourceType = route.request().resourceType();
-    if (["image", "media", "font"].includes(resourceType)) {
-      return route.abort().catch(() => {});
-    }
-    return route.continue().catch(() => {});
-  });
-}
-
 function createHttpError(status, code, message) {
   const error = new Error(message);
   error.status = status;
@@ -158,7 +148,10 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     waitUntil: "domcontentloaded",
     timeout: NAVIGATION_TIMEOUT_MS
   });
-  await page.waitForTimeout(7000);
+  // Restore the previously working profile hydration wait before reading followers.
+  await page.waitForTimeout(1800);
+  await page.locator('a[href*="/reel/"]').first()
+    .waitFor({ state: "attached", timeout: 2500 }).catch(() => {});
 
   const profileData = await page.evaluate(() => {
     const headerText = document.querySelector("header")?.innerText || "";
@@ -206,7 +199,11 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
     timeout: NAVIGATION_TIMEOUT_MS
   });
 
-  await page.waitForTimeout(7000);
+  // Restore the previously working Reels-grid readiness check. The same page
+  // stays on /reels/ while URLs and their visible view counts are read together.
+  await page.waitForTimeout(1400);
+  await page.locator('a[href*="/reel/"]').first()
+    .waitFor({ state: "attached", timeout: 3500 }).catch(() => {});
 
   const reelsPageDiagnostics = await page.evaluate(() => ({
     finalUrl: location.href,
@@ -358,12 +355,11 @@ async function analyzeInstagramCompetitor(userId, input) {
     });
     context = await browser.newContext({
       storageState,
-      viewport: { width: 1024, height: 700 },
+      viewport: { width: 1280, height: 800 },
       deviceScaleFactor: 1,
       locale: "en-US",
       reducedMotion: "reduce"
     });
-    await installLightweightResourcePolicy(context);
     const page = await context.newPage();
 
     // Use the same page and extraction sequence as the proven local script.
