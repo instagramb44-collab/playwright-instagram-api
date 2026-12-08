@@ -166,7 +166,7 @@ function createInstagramPublishedDateScraper({
           // Instagram sometimes labels GraphQL payloads as text/javascript.
           // Inspect only bounded responses for date/timestamp fields; never log
           // the response body or any unrelated Reel/account content.
-          if (/javascript/i.test(contentType) && /graphql|api\\/v1|reel|media/i.test(responseUrl.pathname)) {
+          if (/javascript/i.test(contentType) && /graphql|api[/]v1|reel|media/i.test(responseUrl.pathname)) {
             const declaredLength = Number(responseHeaders["content-length"] || 0);
             if (!declaredLength || declaredLength <= 1500000) {
               try {
