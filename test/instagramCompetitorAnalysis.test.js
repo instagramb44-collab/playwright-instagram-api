@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const {
   normalizeInstagramProfileInput,
   normalizeProfileData,
-  parseInstagramCount
+  parseInstagramCount,
+  extractPublishedAtFromTimestampElements
 } = require("../services/instagramCompetitorAnalysis");
 
 test("accepts Instagram usernames and normalizes case", () => {
@@ -82,4 +83,35 @@ test("normalizes Reel publish timestamps without inventing missing values", () =
   assert.equal(normalizePublishedAt("1764577800"), new Date(1764577800 * 1000).toISOString());
   assert.equal(normalizePublishedAt(null), null);
   assert.equal(normalizePublishedAt("not-a-date"), null);
+});
+
+
+test("extracts publication time only from two matching non-comment timestamps", () => {
+  const publishedAt = "2026-10-04T13:38:40.000Z";
+  const timestamps = [
+    { datetime: publishedAt, insideCommentLink: false },
+    { datetime: "2026-10-04T13:36:10.000Z", insideCommentLink: true },
+    { datetime: publishedAt, insideCommentLink: false }
+  ];
+  assert.equal(extractPublishedAtFromTimestampElements(timestamps), publishedAt);
+});
+
+test("returns unavailable when non-comment timestamps are missing, mismatched, or ambiguous", () => {
+  assert.equal(extractPublishedAtFromTimestampElements([]), null);
+  assert.equal(extractPublishedAtFromTimestampElements([
+    { datetime: "2026-10-04T13:38:40.000Z", insideCommentLink: false }
+  ]), null);
+  assert.equal(extractPublishedAtFromTimestampElements([
+    { datetime: "2026-10-04T13:38:40.000Z", insideCommentLink: false },
+    { datetime: "2026-10-04T13:39:40.000Z", insideCommentLink: false }
+  ]), null);
+  assert.equal(extractPublishedAtFromTimestampElements([
+    { datetime: "2026-10-04T13:38:40.000Z", insideCommentLink: false },
+    { datetime: "2026-10-04T13:38:40.000Z", insideCommentLink: false },
+    { datetime: "2026-10-04T13:38:40.000Z", insideCommentLink: false }
+  ]), null);
+  assert.equal(extractPublishedAtFromTimestampElements([
+    { datetime: "not-a-date", insideCommentLink: false },
+    { datetime: "not-a-date", insideCommentLink: false }
+  ]), null);
 });
