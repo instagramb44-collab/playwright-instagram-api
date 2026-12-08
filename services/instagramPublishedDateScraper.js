@@ -361,12 +361,34 @@ function createInstagramPublishedDateScraper({
             bodyTextLength: bodyText.length
           };
         });
+        // Emit a single serialized, allow-listed diagnostic line so nested
+        // arrays remain inspectable in Render logs. Summaries contain only
+        // response paths/status, content types, operation names, field names,
+        // error codes, and date/timestamp candidates.
+        console.warn("[Published Date] safe Instagram response shapes", JSON.stringify(
+          instagramResponseSummaries.map(item => ({
+            path: item.path,
+            status: item.status,
+            method: item.method,
+            resourceType: item.resourceType,
+            contentType: item.contentType,
+            contentLength: item.contentLength,
+            graphqlOperationName: item.graphqlOperationName,
+            graphqlVariableNames: item.graphqlVariableNames,
+            timestampCandidates: item.timestampCandidates,
+            timestampScan: item.timestampScan,
+            jsonTopLevelKeys: item.jsonTopLevelKeys,
+            graphqlDataPresent: item.graphqlDataPresent,
+            graphqlDataTopLevelKeys: item.graphqlDataTopLevelKeys,
+            graphqlErrorCount: item.graphqlErrorCount,
+            graphqlErrors: item.graphqlErrors
+          }))
+        ));
         console.warn("[Published Date] no publication timestamp found", {
           reelUrl,
           responseStatus: responseStatus ?? null,
           ...diagnostics,
-          instagramDataResponseCount: instagramResponseSummaries.length,
-          instagramDataResponses: instagramResponseSummaries
+          instagramDataResponseCount: instagramResponseSummaries.length
         });
         return {
           reelUrl,
