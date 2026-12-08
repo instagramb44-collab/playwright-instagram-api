@@ -125,13 +125,45 @@ function createInstagramPublishedDateScraper({
 
           if (!isDataResponse || instagramResponseSummaries.length >= 40) return;
 
-          instagramResponseSummaries.push({
+          const summary = {
             path: responseUrl.pathname.slice(0, 180),
             status: response.status(),
             resourceType,
             contentType: contentType.slice(0, 80),
             contentLength: responseHeaders["content-length"] || null
-          });
+          };
+
+          // For JSON responses, inspect only date/timestamp-named fields.
+          // Never log the response payload or unrelated user/account content.
+          if (/json/i.test(contentType)) {
+            try {
+              const payload = await response.json();
+              const candidates = [];
+              const visit = (value, depth = 0) => {
+                if (depth > 10 || candidates.length >= 30 || value == null) return;
+                if (Array.isArray(value)) {
+                  for (const item of value.slice(0, 100)) visit(item, depth + 1);
+                  return;
+                }
+                if (typeof value !== "object") return;
+                for (const [key, child] of Object.entries(value)) {
+                  if (/(taken_at|timestamp|created_at|publish|date_time|datetime)/i.test(key)) {
+                    if (["string", "number"].includes(typeof child)) {
+                      candidates.push({ key: key.slice(0, 80), value: String(child).slice(0, 100) });
+                    }
+                  }
+                  if (child && typeof child === "object") visit(child, depth + 1);
+                  if (candidates.length >= 30) break;
+                }
+              };
+              visit(payload);
+              summary.timestampCandidates = candidates;
+            } catch {
+              // Some JSON-labelled responses may not be readable JSON.
+            }
+          }
+
+          instagramResponseSummaries.push(summary);
         } catch {
           // Diagnostics must never interrupt the primary Pub Run extraction.
         }
