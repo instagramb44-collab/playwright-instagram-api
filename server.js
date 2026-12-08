@@ -4,6 +4,7 @@ const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
+const { scrapeInstagramPublishedDate } = require("./services/instagramPublishedDateScraper");
 const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
 const {
   createCompetitorAnalysisHistory,
@@ -213,6 +214,36 @@ app.post("/api/instagram/reel/profile", requireSupabaseUser, async (req, res, ne
   }
 });
 
+
+// Extract one Reel's original publication date using an isolated scraper.
+// This route shares the existing browser-capacity guard and saved user session;
+// it does not modify or call the Competitor Analysis extraction pipeline.
+app.post("/api/instagram/reel/published-date", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const input = req.body?.reelUrl;
+    const parsed = typeof input === "string" ? validateReelUrl(input) : null;
+    if (!parsed) {
+      return res.status(400).json({
+        success: false,
+        error: "Please provide a valid Instagram Reel URL.",
+        code: "INVALID_REEL_URL"
+      });
+    }
+
+    const result = await scrapeInstagramPublishedDate(req.user.id, parsed.normalizedUrl);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      success: result.status === "completed",
+      reelUrl: parsed.normalizedUrl,
+      shortcode: parsed.shortcode,
+      publishedDate: result.publishedDate,
+      ageHours: result.ageHours,
+      status: result.status
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 // Analyze a public Instagram competitor profile using the signed-in user's
 // saved Instagram browser session. Persist each run under the verified Platform user.
