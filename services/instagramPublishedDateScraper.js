@@ -163,6 +163,34 @@ function createInstagramPublishedDateScraper({
             }
           }
 
+          // Instagram sometimes labels GraphQL payloads as text/javascript.
+          // Inspect only bounded responses for date/timestamp fields; never log
+          // the response body or any unrelated Reel/account content.
+          if (/javascript/i.test(contentType) && /graphql|api\\/v1|reel|media/i.test(responseUrl.pathname)) {
+            const declaredLength = Number(responseHeaders["content-length"] || 0);
+            if (!declaredLength || declaredLength <= 1500000) {
+              try {
+                const scriptPayload = await response.text();
+                if (scriptPayload.length <= 1500000) {
+                  const candidates = [];
+                  const timestampFieldPattern = /["']?(taken_at_timestamp|taken_at|timestamp|created_at|published_time|publish_time|date_published|upload_date|datetime)["']?\\s*:\\s*(?:["']([^"']{1,100})["']|(\\d{10,13}))/gi;
+                  let match;
+                  while ((match = timestampFieldPattern.exec(scriptPayload)) && candidates.length < 30) {
+                    candidates.push({ key: match[1].slice(0, 80), value: String(match[2] || match[3]).slice(0, 100) });
+                  }
+                  summary.timestampCandidates = candidates;
+                  summary.timestampScan = "text/javascript";
+                } else {
+                  summary.timestampScan = "skipped_over_1_5mb";
+                }
+              } catch {
+                summary.timestampScan = "unreadable";
+              }
+            } else {
+              summary.timestampScan = "skipped_over_1_5mb";
+            }
+          }
+
           instagramResponseSummaries.push(summary);
         } catch {
           // Diagnostics must never interrupt the primary Pub Run extraction.
