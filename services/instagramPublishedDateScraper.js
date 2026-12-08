@@ -93,6 +93,20 @@ function createInstagramPublishedDateScraper({
       });
 
       const page = await context.newPage();
+
+      // Pub Run only needs the Reel document, scripts, styles, and data requests.
+      // Avoid downloading large media assets that can push the small Render
+      // instance over its memory limit. Keep this optimization isolated here.
+      if (typeof page.route === "function") {
+        await page.route("**/*", route => {
+          const resourceType = route.request().resourceType();
+          if (["image", "media", "font"].includes(resourceType)) {
+            return route.abort();
+          }
+          return route.continue();
+        });
+      }
+
       const response = await page.goto(reelUrl, {
         waitUntil: "domcontentloaded",
         timeout: NAVIGATION_TIMEOUT_MS
