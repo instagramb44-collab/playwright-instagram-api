@@ -294,15 +294,21 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
 }
 
 
+function normalizePublishedAt(rawDate) {
+  if (typeof rawDate !== "string" || !rawDate.trim()) return null;
+  const value = rawDate.trim();
+  const timestamp = /^\\d{10}$/.test(value)
+    ? Number(value) * 1000
+    : (/^\\d{13}$/.test(value) ? Number(value) : Date.parse(value));
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+}
+
 function extractPublishedAtFromTimestampElements(timeElements) {
   if (!Array.isArray(timeElements)) return null;
 
   const candidates = timeElements
     .filter(item => item && item.insideCommentLink === false && typeof item.datetime === "string")
-    .map(item => {
-      const timestamp = Date.parse(item.datetime);
-      return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
-    })
+    .map(item => normalizePublishedAt(item.datetime))
     .filter(Boolean);
 
   // The verified local Instagram workflow returns exactly two matching
@@ -524,5 +530,6 @@ module.exports = {
   normalizeInstagramProfileInput,
   normalizeProfileData,
   parseInstagramCount,
+  normalizePublishedAt,
   extractPublishedAtFromTimestampElements
 };
