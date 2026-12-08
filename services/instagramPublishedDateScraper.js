@@ -109,10 +109,12 @@ function createInstagramPublishedDateScraper({
       // Keep the exact primary extraction used by the user's proven local script.
       // Instagram can hydrate the Reel page after DOMContentLoaded, so wait for
       // the time element instead of checking only once after a fixed delay.
-      await page.waitForFunction(
-        () => Boolean(document.querySelector("time[datetime]")),
-        { timeout: DATE_SELECTOR_WAIT_MS }
-      ).catch(() => {});
+      if (typeof page.waitForFunction === "function") {
+        await page.waitForFunction(
+          () => Boolean(document.querySelector("time[datetime]")),
+          { timeout: DATE_SELECTOR_WAIT_MS }
+        ).catch(() => {});
+      }
 
       const rawPublishedDate = await page.evaluate(() => {
         const timeElement = document.querySelector("time[datetime]");
