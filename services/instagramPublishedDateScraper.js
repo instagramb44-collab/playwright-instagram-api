@@ -107,6 +107,36 @@ function createInstagramPublishedDateScraper({
         });
       }
 
+      // Capture only safe metadata about Instagram's data responses. Never read
+      // response bodies or log query strings, cookies, headers, or user content.
+      const instagramResponseSummaries = [];
+      page.on("response", async response => {
+        try {
+          const responseUrl = new URL(response.url());
+          if (!/(^|\\.)instagram\\.com$/i.test(responseUrl.hostname)) return;
+
+          const request = response.request();
+          const resourceType = request.resourceType();
+          const responseHeaders = await response.allHeaders().catch(() => ({}));
+          const contentType = String(responseHeaders["content-type"] || "").split(";")[0];
+          const isDataResponse =
+            /json/i.test(contentType) ||
+            /graphql|api\\/v1|reel|media/i.test(responseUrl.pathname);
+
+          if (!isDataResponse || instagramResponseSummaries.length >= 40) return;
+
+          instagramResponseSummaries.push({
+            path: responseUrl.pathname.slice(0, 180),
+            status: response.status(),
+            resourceType,
+            contentType: contentType.slice(0, 80),
+            contentLength: responseHeaders["content-length"] || null
+          });
+        } catch {
+          // Diagnostics must never interrupt the primary Pub Run extraction.
+        }
+      });
+
       const response = await page.goto(reelUrl, {
         waitUntil: "domcontentloaded",
         timeout: NAVIGATION_TIMEOUT_MS
@@ -223,7 +253,9 @@ function createInstagramPublishedDateScraper({
         console.warn("[Published Date] no publication timestamp found", {
           reelUrl,
           responseStatus: responseStatus ?? null,
-          ...diagnostics
+          ...diagnostics,
+          instagramDataResponseCount: instagramResponseSummaries.length,
+          instagramDataResponses: instagramResponseSummaries
         });
         return {
           reelUrl,
