@@ -110,6 +110,8 @@ function createInstagramPublishedDateScraper({
       // Capture only safe metadata about Instagram's data responses. Never read
       // response bodies or log query strings, cookies, headers, or user content.
       const instagramResponseSummaries = [];
+      const targetShortcode = new URL(reelUrl).pathname.match(/\\/(?:reel|reels)\\/([^/]+)/i)?.[1] || null;
+      let capturedTargetPublishedDate = null;
       page.on("response", async response => {
         try {
           const responseUrl = new URL(response.url());
@@ -177,6 +179,44 @@ function createInstagramPublishedDateScraper({
               };
               visit(payload);
               summary.timestampCandidates = candidates;
+
+              // Accept a timestamp only when it belongs to the exact requested
+              // Reel object (its code/shortcode matches the URL), not a
+              // recommended Reel or unrelated timestamp elsewhere in GraphQL.
+              const findTargetMediaTimestamp = (value, depth = 0) => {
+                if (!value || typeof value !== "object" || depth > 12) return null;
+                if (Array.isArray(value)) {
+                  for (const item of value.slice(0, 200)) {
+                    const found = findTargetMediaTimestamp(item, depth + 1);
+                    if (found) return found;
+                  }
+                  return null;
+                }
+                const code = [value.code, value.shortcode, value.short_code]
+                  .find(candidate => typeof candidate === "string" && candidate === targetShortcode);
+                const takenAt = value.taken_at ?? value.taken_at_timestamp;
+                if (code && (typeof takenAt === "string" || typeof takenAt === "number")) {
+                  const numericTimestamp = Number(takenAt);
+                  if (Number.isFinite(numericTimestamp) && numericTimestamp > 0) {
+                    return numericTimestamp < 100000000000
+                      ? new Date(numericTimestamp * 1000).toISOString()
+                      : new Date(numericTimestamp).toISOString();
+                  }
+                }
+                for (const child of Object.values(value)) {
+                  const found = findTargetMediaTimestamp(child, depth + 1);
+                  if (found) return found;
+                }
+                return null;
+              };
+              const targetDate = findTargetMediaTimestamp(payload);
+              if (targetDate) {
+                capturedTargetPublishedDate = targetDate;
+                summary.targetMediaTimestampMatched = true;
+                summary.targetMediaPublishedDate = targetDate;
+              } else {
+                summary.targetMediaTimestampMatched = false;
+              }
 
               // Classify GraphQL response shape without exposing messages,
               // account data, Reel captions, IDs, or any response values.
@@ -276,7 +316,7 @@ function createInstagramPublishedDateScraper({
         ).catch(() => {});
       }
 
-      const rawPublishedDate = await page.evaluate(() => {
+      const domPublishedDate = await page.evaluate(() => {
         const timeElement = document.querySelector("time[datetime]");
         if (timeElement) return timeElement.getAttribute("datetime");
 
@@ -334,6 +374,7 @@ function createInstagramPublishedDateScraper({
         return null;
       });
 
+      const rawPublishedDate = domPublishedDate || capturedTargetPublishedDate;
       const normalized = normalizePublishedDate(rawPublishedDate, now());
       if (!normalized) {
         const diagnostics = await page.evaluate(() => {
