@@ -297,9 +297,9 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
 function normalizePublishedAt(rawDate) {
   if (typeof rawDate !== "string" || !rawDate.trim()) return null;
   const value = rawDate.trim();
-  const timestamp = /^\\d{10}$/.test(value)
+  const timestamp = /^\d{10}$/.test(value)
     ? Number(value) * 1000
-    : (/^\\d{13}$/.test(value) ? Number(value) : Date.parse(value));
+    : (/^\d{13}$/.test(value) ? Number(value) : Date.parse(value));
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
 }
 
