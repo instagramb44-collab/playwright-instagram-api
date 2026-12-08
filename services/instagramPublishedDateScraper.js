@@ -45,6 +45,15 @@ function createInstagramPublishedDateScraper({
       throw createHttpError(409, "INSTAGRAM_NOT_CONNECTED", "Connect your Instagram account before extracting a Reel publication date.");
     }
 
+    const instagramCookies = Array.isArray(storageState.cookies)
+      ? storageState.cookies.filter(cookie => /(^|\\.)instagram\\.com$/i.test(cookie.domain || ""))
+      : [];
+    console.info("[Published Date] restored session summary", {
+      cookieCount: instagramCookies.length,
+      sessionCookiePresent: instagramCookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value)),
+      originCount: Array.isArray(storageState.origins) ? storageState.origins.length : 0
+    });
+
     let browser;
     let context;
     let releaseSlot;
@@ -176,6 +185,27 @@ function createInstagramPublishedDateScraper({
 
       const normalized = normalizePublishedDate(rawPublishedDate, now());
       if (!normalized) {
+        const diagnostics = await page.evaluate(() => {
+          const bodyText = document.body?.innerText || "";
+          return {
+            finalUrl: location.href,
+            title: document.title,
+            readyState: document.readyState,
+            bodyTextLength: bodyText.length,
+            loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(bodyText),
+            timeElementCount: document.querySelectorAll("time[datetime]").length,
+            timeDatetimeValues: [...document.querySelectorAll("time[datetime]")].slice(0, 5).map(node => node.getAttribute("datetime")),
+            publishedMetaCount: document.querySelectorAll('meta[property="article:published_time"], meta[property="og:video:release_date"], meta[name="date"]').length,
+            jsonLdScriptCount: document.querySelectorAll('script[type="application/ld+json"]').length,
+            hasTakenAtTimestamp: /"taken_at_timestamp"\\s*:\\s*\\d{10,13}/.test(document.documentElement?.innerHTML || ""),
+            bodyTextStart: bodyText.slice(0, 240)
+          };
+        });
+        console.warn("[Published Date] no publication timestamp found", {
+          reelUrl,
+          responseStatus: responseStatus ?? null,
+          ...diagnostics
+        });
         return {
           reelUrl,
           publishedDate: null,
