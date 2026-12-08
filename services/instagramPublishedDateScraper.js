@@ -346,98 +346,50 @@ function createInstagramPublishedDateScraper({
         throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the Reel to an unexpected page.");
       }
 
-      // Click the Reel's comment control to reveal its absolute publication
-      // date. The selector covers Instagram's button, role-button, and SVG
-      // accessibility variants while avoiding comment timestamps themselves.
-      const commentControl = page.locator(
-        'button[aria-label*="Comment" i], [role="button"][aria-label*="Comment" i], svg[aria-label*="Comment" i]'
-      ).first();
-
-      let commentsPanelOpened = false;
+      // Match the verified local workflow: click the center of the Reel video,
+      // then read all time[datetime] elements and isolate the two matching
+      // publication timestamps outside comment links. Do not depend on an
+      // accessible comments button, which Instagram may omit in headless mode.
+      let domPublishedDate = null;
       try {
-        await commentControl.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS });
-        await commentControl.click({ timeout: 10000 });
-        commentsPanelOpened = true;
+        const video = page.locator("video").first();
+        await video.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS });
+        const videoBox = await video.boundingBox();
+        if (videoBox) {
+          await page.mouse.click(
+            videoBox.x + videoBox.width / 2,
+            videoBox.y + videoBox.height / 2
+          );
+          await page.waitForTimeout(4000);
+        }
       } catch {
-        // Instagram's current Reel viewer may not expose an accessible
-        // comments control. Do not fail here: the response listener above
-        // can still provide an exact shortcode-matched taken_at timestamp.
-        console.warn("[Published Date] comments control unavailable; using verified metadata fallback", {
+        console.warn("[Published Date] Reel video click unavailable; checking rendered timestamps and verified metadata", {
           targetShortcode
         });
       }
 
-      // Wait until the comments panel has populated and the Reel's absolute
-      // date is present. Comment dates are inside /c/ links; relative Reel age
-      // labels such as '39w' are not the publication date.
-      if (typeof page.waitForFunction === "function") {
-        await page.waitForFunction(() => {
-          return Array.from(document.querySelectorAll("time[datetime]")).some(element => {
-            const isCommentTimestamp = Boolean(element.closest('a[href*="/c/"]'));
-            const visibleText = (element.textContent || "").trim();
-            const titleText = (element.getAttribute("title") || "").trim();
-            const isRelativeAge = /^\d+\s*[smhdw]$/i.test(visibleText);
-            return !isCommentTimestamp && !isRelativeAge && Boolean(visibleText || titleText);
-          });
-        }, { timeout: DATE_SELECTOR_WAIT_MS }).catch(() => {});
+      const nonCommentTimestamps = await page.locator("time[datetime]").evaluateAll(elements =>
+        elements
+          .filter(element => !element.closest('a[href*="/c/"]'))
+          .map(element => element.getAttribute("datetime"))
+          .filter(value => typeof value === "string" && value.trim())
+      );
+      const normalizedCandidates = nonCommentTimestamps
+        .map(value => {
+          const parsed = Date.parse(value);
+          return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+        })
+        .filter(Boolean);
+
+      // Local tests consistently expose the Reel publication datetime twice.
+      // Accept it only when exactly two non-comment values match; never guess
+      // from a single timestamp or from comment timestamps.
+      if (
+        normalizedCandidates.length === 2 &&
+        normalizedCandidates[0] === normalizedCandidates[1]
+      ) {
+        domPublishedDate = normalizedCandidates[0];
       }
-
-      const domPublishedDate = await page.evaluate(() => {
-        const timeElements = Array.from(document.querySelectorAll("time[datetime]"));
-        const reelDateElement = timeElements.find(element => {
-          const isCommentTimestamp = Boolean(element.closest('a[href*="/c/"]'));
-          const visibleText = (element.textContent || "").trim();
-          const titleText = (element.getAttribute("title") || "").trim();
-          const isRelativeAge = /^\d+\s*[smhdw]$/i.test(visibleText);
-          return !isCommentTimestamp && !isRelativeAge && Boolean(visibleText || titleText);
-        });
-
-        if (reelDateElement) return reelDateElement.getAttribute("datetime");
-
-        // Keep metadata and structured-data fallbacks for Instagram variants.
-        const metaSelectors = [
-          'meta[property="article:published_time"]',
-          'meta[property="og:video:release_date"]',
-          'meta[name="date"]'
-        ];
-        for (const selector of metaSelectors) {
-          const value = document.querySelector(selector)?.getAttribute("content");
-          if (value) return value;
-        }
-
-        const visited = new Set();
-        const findPublishedDate = (value) => {
-          if (!value || typeof value !== "object" || visited.has(value)) return null;
-          visited.add(value);
-          if (Array.isArray(value)) {
-            for (const item of value) {
-              const found = findPublishedDate(item);
-              if (found) return found;
-            }
-            return null;
-          }
-          for (const key of ["uploadDate", "datePublished", "publishedTime", "taken_at_timestamp"]) {
-            const candidate = value[key];
-            if (typeof candidate === "string" && candidate.trim()) return candidate;
-            if (typeof candidate === "number" && Number.isFinite(candidate)) {
-              return new Date(candidate < 100000000000 ? candidate * 1000 : candidate).toISOString();
-            }
-          }
-          for (const nested of Object.values(value)) {
-            const found = findPublishedDate(nested);
-            if (found) return found;
-          }
-          return null;
-        };
-
-        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
-          try {
-            const found = findPublishedDate(JSON.parse(script.textContent || "null"));
-            if (found) return found;
-          } catch {}
-        }
-        return null;
-      });
 
       const rawPublishedDate = domPublishedDate || capturedTargetPublishedDate;
       const normalized = normalizePublishedDate(rawPublishedDate, now());
