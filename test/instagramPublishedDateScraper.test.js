@@ -1,0 +1,100 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  createInstagramPublishedDateScraper,
+  normalizePublishedDate
+} = require("../services/instagramPublishedDateScraper");
+
+function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
+  const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0 };
+  const page = {
+    goto: async () => {
+      if (navigationError) throw navigationError;
+      return { status: () => responseStatus };
+    },
+    waitForTimeout: async () => {},
+    url: () => finalUrl || "https://www.instagram.com/reel/AbCd123/",
+    evaluate: async () => {
+      calls.evaluated += 1;
+      return rawDate ?? null;
+    }
+  };
+  const browser = {
+    newContext: async () => ({
+      newPage: async () => page,
+      close: async () => { calls.contextClosed += 1; }
+    }),
+    close: async () => { calls.browserClosed += 1; }
+  };
+  const scraper = createInstagramPublishedDateScraper({
+    chromium: { launch: async () => { calls.launched += 1; return browser; } },
+    loadStorageState: async () => storageState,
+    acquireBrowserSlot: () => () => { calls.released += 1; },
+    now: () => now
+  });
+  return { scraper, calls };
+}
+
+test("extracts and normalizes the actual time[datetime] value", async () => {
+  const { scraper, calls } = createHarness({ rawDate: "2026-12-07T10:30:00+00:00" });
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/");
+  assert.equal(result.publishedDate, "2026-12-07T10:30:00.000Z");
+  assert.equal(result.status, "completed");
+  assert.equal(result.ageHours, 13.5);
+  assert.equal(calls.evaluated, 1);
+  assert.equal(calls.contextClosed, 1);
+  assert.equal(calls.browserClosed, 1);
+  assert.equal(calls.released, 1);
+});
+
+test("returns unavailable when the time element is missing", async () => {
+  const { scraper } = createHarness({ rawDate: null });
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/");
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.publishedDate, null);
+});
+
+test("rejects invalid and future dates", () => {
+  const now = Date.parse("2026-12-08T00:00:00.000Z");
+  assert.equal(normalizePublishedDate("not-a-date", now), null);
+  assert.equal(normalizePublishedDate("2026-12-09T00:00:00.000Z", now), null);
+});
+
+test("does not launch a browser when the user has no saved Instagram session", async () => {
+  const { scraper, calls } = createHarness({ storageState: null });
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+    status: 409,
+    code: "INSTAGRAM_NOT_CONNECTED"
+  });
+  assert.equal(calls.launched, 0);
+});
+
+test("cleans up the browser and releases its slot after navigation timeout", async () => {
+  const { scraper, calls } = createHarness({ navigationError: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+    status: 504,
+    code: "INSTAGRAM_TIMEOUT"
+  });
+  assert.equal(calls.contextClosed, 1);
+  assert.equal(calls.browserClosed, 1);
+  assert.equal(calls.released, 1);
+});
+
+test("does not close resources or release a slot when capacity is unavailable", async () => {
+  const calls = { launched: 0 };
+  const scraper = createInstagramPublishedDateScraper({
+    chromium: { launch: async () => { calls.launched += 1; throw new Error("must not launch"); } },
+    loadStorageState: async () => ({ cookies: [] }),
+    acquireBrowserSlot: () => {
+      const error = new Error("All interactive browser slots are currently in use.");
+      error.status = 429;
+      error.code = "INSTAGRAM_BROWSER_CAPACITY";
+      throw error;
+    }
+  });
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+    status: 429,
+    code: "INSTAGRAM_BROWSER_CAPACITY"
+  });
+  assert.equal(calls.launched, 0);
+});
