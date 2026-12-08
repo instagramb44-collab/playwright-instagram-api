@@ -128,10 +128,29 @@ function createInstagramPublishedDateScraper({
           const summary = {
             path: responseUrl.pathname.slice(0, 180),
             status: response.status(),
+            method: request.method(),
             resourceType,
             contentType: contentType.slice(0, 80),
             contentLength: responseHeaders["content-length"] || null
           };
+
+          // Record GraphQL operation names and variable names only; never log
+          // request variable values, query strings, or request bodies.
+          if (/graphql/i.test(responseUrl.pathname)) {
+            try {
+              const postData = request.postDataJSON();
+              if (postData && typeof postData === "object") {
+                if (typeof postData.operationName === "string") {
+                  summary.graphqlOperationName = postData.operationName.slice(0, 100);
+                }
+                if (postData.variables && typeof postData.variables === "object") {
+                  summary.graphqlVariableNames = Object.keys(postData.variables).slice(0, 30);
+                }
+              }
+            } catch {
+              // GET or non-JSON GraphQL requests have no JSON post body.
+            }
+          }
 
           // For JSON responses, inspect only date/timestamp-named fields.
           // Never log the response payload or unrelated user/account content.
@@ -158,6 +177,29 @@ function createInstagramPublishedDateScraper({
               };
               visit(payload);
               summary.timestampCandidates = candidates;
+
+              // Classify GraphQL response shape without exposing messages,
+              // account data, Reel captions, IDs, or any response values.
+              if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+                summary.jsonTopLevelKeys = Object.keys(payload).slice(0, 40);
+                if (payload.data && typeof payload.data === "object") {
+                  summary.graphqlDataPresent = true;
+                  summary.graphqlDataTopLevelKeys = Object.keys(payload.data).slice(0, 40);
+                } else {
+                  summary.graphqlDataPresent = false;
+                }
+                if (Array.isArray(payload.errors)) {
+                  summary.graphqlErrorCount = payload.errors.length;
+                  summary.graphqlErrors = payload.errors.slice(0, 10).map(error => ({
+                    type: typeof error?.type === "string" ? error.type.slice(0, 80) : null,
+                    code: typeof error?.code === "string" || typeof error?.code === "number" ? String(error.code).slice(0, 80) : null,
+                    extensionCode: typeof error?.extensions?.code === "string" || typeof error?.extensions?.code === "number" ? String(error.extensions.code).slice(0, 80) : null,
+                    errorType: typeof error?.extensions?.error_type === "string" ? error.extensions.error_type.slice(0, 80) : null
+                  }));
+                } else {
+                  summary.graphqlErrorCount = 0;
+                }
+              }
             } catch {
               // Some JSON-labelled responses may not be readable JSON.
             }
