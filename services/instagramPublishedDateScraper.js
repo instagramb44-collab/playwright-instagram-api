@@ -113,7 +113,7 @@ function createInstagramPublishedDateScraper({
       page.on("response", async response => {
         try {
           const responseUrl = new URL(response.url());
-          if (!/(^|\\.)instagram\\.com$/i.test(responseUrl.hostname)) return;
+          if (!/(^|\.)instagram\.com$/i.test(responseUrl.hostname)) return;
 
           const request = response.request();
           const resourceType = request.resourceType();
@@ -121,7 +121,7 @@ function createInstagramPublishedDateScraper({
           const contentType = String(responseHeaders["content-type"] || "").split(";")[0];
           const isDataResponse =
             /json/i.test(contentType) ||
-            /graphql|api\\/v1|reel|media/i.test(responseUrl.pathname);
+            /graphql|api\/v1|reel|media/i.test(responseUrl.pathname);
 
           if (!isDataResponse || instagramResponseSummaries.length >= 40) return;
 
