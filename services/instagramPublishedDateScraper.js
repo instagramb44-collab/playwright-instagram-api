@@ -274,12 +274,21 @@ function createInstagramPublishedDateScraper({
             readyState: document.readyState,
             bodyTextLength: bodyText.length,
             loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(bodyText),
-            timeElementCount: document.querySelectorAll("time[datetime]").length,
-            timeDatetimeValues: [...document.querySelectorAll("time[datetime]")].slice(0, 5).map(node => node.getAttribute("datetime")),
+            timeElementCount: document.querySelectorAll("time").length,
+            timeElements: [...document.querySelectorAll("time")].slice(0, 10).map(node => ({
+              datetime: node.getAttribute("datetime"),
+              title: node.getAttribute("title"),
+              text: (node.textContent || "").trim().slice(0, 80)
+            })),
+            timeWithoutDatetimeCount: [...document.querySelectorAll("time")].filter(node => !node.hasAttribute("datetime")).length,
+            videoElementCount: document.querySelectorAll("video").length,
+            articleElementCount: document.querySelectorAll("article").length,
+            mainElementPresent: Boolean(document.querySelector("main")),
+            hasRenderedReelContent: bodyText.length > 500 || document.querySelectorAll("video").length > 0,
             publishedMetaCount: document.querySelectorAll('meta[property="article:published_time"], meta[property="og:video:release_date"], meta[name="date"]').length,
             jsonLdScriptCount: document.querySelectorAll('script[type="application/ld+json"]').length,
             hasTakenAtTimestamp: /"taken_at_timestamp"\\s*:\\s*\\d{10,13}/.test(document.documentElement?.innerHTML || ""),
-            bodyTextStart: bodyText.slice(0, 240)
+            bodyTextLength: bodyText.length
           };
         });
         console.warn("[Published Date] no publication timestamp found", {
