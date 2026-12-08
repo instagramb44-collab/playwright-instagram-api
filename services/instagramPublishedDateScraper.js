@@ -173,7 +173,7 @@ function createInstagramPublishedDateScraper({
                 const scriptPayload = await response.text();
                 if (scriptPayload.length <= 1500000) {
                   const candidates = [];
-                  const timestampFieldPattern = /["']?(taken_at_timestamp|taken_at|timestamp|created_at|published_time|publish_time|date_published|upload_date|datetime)["']?\\s*:\\s*(?:["']([^"']{1,100})["']|(\\d{10,13}))/gi;
+                  const timestampFieldPattern = /["']?(taken_at_timestamp|taken_at|timestamp|created_at|published_time|publish_time|date_published|upload_date|datetime)["']?\s*:\s*(?:["']([^"']{1,100})["']|(\d{10,13}))/gi;
                   let match;
                   while ((match = timestampFieldPattern.exec(scriptPayload)) && candidates.length < 30) {
                     candidates.push({ key: match[1].slice(0, 80), value: String(match[2] || match[3]).slice(0, 100) });
@@ -315,7 +315,7 @@ function createInstagramPublishedDateScraper({
             hasRenderedReelContent: bodyText.length > 500 || document.querySelectorAll("video").length > 0,
             publishedMetaCount: document.querySelectorAll('meta[property="article:published_time"], meta[property="og:video:release_date"], meta[name="date"]').length,
             jsonLdScriptCount: document.querySelectorAll('script[type="application/ld+json"]').length,
-            hasTakenAtTimestamp: /"taken_at_timestamp"\\s*:\\s*\\d{10,13}/.test(document.documentElement?.innerHTML || ""),
+            hasTakenAtTimestamp: /"taken_at_timestamp"\s*:\s*\d{10,13}/.test(document.documentElement?.innerHTML || ""),
             bodyTextLength: bodyText.length
           };
         });
