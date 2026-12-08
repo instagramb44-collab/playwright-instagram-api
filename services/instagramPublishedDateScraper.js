@@ -353,15 +353,18 @@ function createInstagramPublishedDateScraper({
         'button[aria-label*="Comment" i], [role="button"][aria-label*="Comment" i], svg[aria-label*="Comment" i]'
       ).first();
 
+      let commentsPanelOpened = false;
       try {
         await commentControl.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS });
         await commentControl.click({ timeout: 10000 });
+        commentsPanelOpened = true;
       } catch {
-        throw createHttpError(
-          422,
-          "INSTAGRAM_COMMENT_CONTROL_NOT_FOUND",
-          "Instagram opened the Reel but did not expose its comments control."
-        );
+        // Instagram's current Reel viewer may not expose an accessible
+        // comments control. Do not fail here: the response listener above
+        // can still provide an exact shortcode-matched taken_at timestamp.
+        console.warn("[Published Date] comments control unavailable; using verified metadata fallback", {
+          targetShortcode
+        });
       }
 
       // Wait until the comments panel has populated and the Reel's absolute
