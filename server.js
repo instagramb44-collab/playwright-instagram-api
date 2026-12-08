@@ -230,7 +230,18 @@ app.post("/api/instagram/reel/published-date", requireSupabaseUser, async (req, 
       });
     }
 
-    const result = await scrapeInstagramPublishedDate(req.user.id, parsed.normalizedUrl);
+    const username = typeof req.body?.username === "string"
+      ? req.body.username.trim().replace(/^@+/, "")
+      : "";
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(username)) {
+      return res.status(400).json({
+        success: false,
+        error: "Please provide the Instagram username for this Reel.",
+        code: "INVALID_INSTAGRAM_USERNAME"
+      });
+    }
+
+    const result = await scrapeInstagramPublishedDate(req.user.id, parsed.normalizedUrl, username);
     res.setHeader("Cache-Control", "no-store");
     return res.json({
       success: result.status === "completed",
