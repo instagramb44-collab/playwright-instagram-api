@@ -35,9 +35,21 @@ function createInstagramPublishedDateScraper({
   acquireBrowserSlot: acquireSlot,
   now = Date.now
 }) {
-  return async function scrapeInstagramPublishedDate(userId, reelUrl) {
+  return async function scrapeInstagramPublishedDate(userId, reelUrl, username) {
     if (!userId || typeof userId !== "string") {
       throw createHttpError(401, "AUTHENTICATION_REQUIRED", "A verified ReelData user is required.");
+    }
+
+    const normalizedUsername = typeof username === "string"
+      ? username.trim().replace(/^@+/, "")
+      : "";
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(normalizedUsername)) {
+      throw createHttpError(400, "INVALID_INSTAGRAM_USERNAME", "A valid Instagram username is required to locate this Reel on the profile.");
+    }
+
+    const targetShortcode = new URL(reelUrl).pathname.match(/^\/(?:reel|reels)\/([^/]+)/i)?.[1];
+    if (!targetShortcode) {
+      throw createHttpError(400, "INVALID_REEL_URL", "Please provide a valid Instagram Reel URL.");
     }
 
     const storageState = await readStorageState(userId);
@@ -279,7 +291,11 @@ function createInstagramPublishedDateScraper({
         }
       });
 
-      const response = await page.goto(reelUrl, {
+      // Reproduce the successful local workflow automatically. Instagram
+      // exposes the absolute publication date after opening the Reel from its
+      // profile grid and opening the comments panel.
+      const profileUrl = `https://www.instagram.com/${normalizedUsername}/`;
+      const response = await page.goto(profileUrl, {
         waitUntil: "domcontentloaded",
         timeout: NAVIGATION_TIMEOUT_MS
       });
@@ -289,7 +305,7 @@ function createInstagramPublishedDateScraper({
         throw createHttpError(429, "INSTAGRAM_RATE_LIMITED", "Instagram is temporarily rate-limiting this request. Please try again later.");
       }
       if (responseStatus === 404) {
-        throw createHttpError(404, "INSTAGRAM_REEL_NOT_FOUND", "This Instagram Reel could not be found.");
+        throw createHttpError(404, "INSTAGRAM_PROFILE_NOT_FOUND", "This Instagram profile could not be found.");
       }
       if (responseStatus && responseStatus >= 500) {
         throw createHttpError(503, "INSTAGRAM_UNAVAILABLE", "Instagram is temporarily unavailable. Please try again later.");
@@ -297,31 +313,86 @@ function createInstagramPublishedDateScraper({
 
       await page.waitForTimeout(PAGE_SETTLE_MS);
 
-      const currentUrl = new URL(page.url());
-      if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
+      const profileCurrentUrl = new URL(page.url());
+      if (!["instagram.com", "www.instagram.com"].includes(profileCurrentUrl.hostname)) {
         throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the request to an unexpected page.");
       }
-      if (currentUrl.pathname.startsWith("/accounts/login") ||
-          currentUrl.pathname.startsWith("/accounts/challenge")) {
+      if (profileCurrentUrl.pathname.startsWith("/accounts/login") ||
+          profileCurrentUrl.pathname.startsWith("/accounts/challenge")) {
         throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
       }
 
-      // Keep the exact primary extraction used by the user's proven local script.
-      // Instagram can hydrate the Reel page after DOMContentLoaded, so wait for
-      // the time element instead of checking only once after a fixed delay.
+      // The Reels Research page supplies the username and only lists the
+      // competitor's latest Reels. Match the exact shortcode, never a nearby
+      // or recommended Reel.
+      const targetReelLink = page.locator(
+        `a[href="/reel/${targetShortcode}/"], a[href="/p/${targetShortcode}/"], a[href*="/reel/${targetShortcode}/"], a[href*="/p/${targetShortcode}/"]`
+      ).first();
+
+      try {
+        await targetReelLink.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS + 8000 });
+      } catch {
+        throw createHttpError(
+          422,
+          "INSTAGRAM_REEL_NOT_IN_PROFILE_GRID",
+          "Instagram did not show this Reel in the profile grid. Please retry later."
+        );
+      }
+
+      await targetReelLink.click({ timeout: 15000 });
+      await page.waitForTimeout(PAGE_SETTLE_MS);
+
+      const reelCurrentUrl = new URL(page.url());
+      if (!["instagram.com", "www.instagram.com"].includes(reelCurrentUrl.hostname)) {
+        throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the Reel to an unexpected page.");
+      }
+
+      // Click the Reel's comment control to reveal its absolute publication
+      // date. The selector covers Instagram's button, role-button, and SVG
+      // accessibility variants while avoiding comment timestamps themselves.
+      const commentControl = page.locator(
+        'button[aria-label*="Comment" i], [role="button"][aria-label*="Comment" i], svg[aria-label*="Comment" i]'
+      ).first();
+
+      try {
+        await commentControl.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS });
+        await commentControl.click({ timeout: 10000 });
+      } catch {
+        throw createHttpError(
+          422,
+          "INSTAGRAM_COMMENT_CONTROL_NOT_FOUND",
+          "Instagram opened the Reel but did not expose its comments control."
+        );
+      }
+
+      // Wait until the comments panel has populated and the Reel's absolute
+      // date is present. Comment dates are inside /c/ links; relative Reel age
+      // labels such as '39w' are not the publication date.
       if (typeof page.waitForFunction === "function") {
-        await page.waitForFunction(
-          () => Boolean(document.querySelector("time[datetime]")),
-          { timeout: DATE_SELECTOR_WAIT_MS }
-        ).catch(() => {});
+        await page.waitForFunction(() => {
+          return Array.from(document.querySelectorAll("time[datetime]")).some(element => {
+            const isCommentTimestamp = Boolean(element.closest('a[href*="/c/"]'));
+            const visibleText = (element.textContent || "").trim();
+            const titleText = (element.getAttribute("title") || "").trim();
+            const isRelativeAge = /^\\d+\\s*[smhdw]$/i.test(visibleText);
+            return !isCommentTimestamp && !isRelativeAge && Boolean(visibleText || titleText);
+          });
+        }, { timeout: DATE_SELECTOR_WAIT_MS }).catch(() => {});
       }
 
       const domPublishedDate = await page.evaluate(() => {
-        const timeElement = document.querySelector("time[datetime]");
-        if (timeElement) return timeElement.getAttribute("datetime");
+        const timeElements = Array.from(document.querySelectorAll("time[datetime]"));
+        const reelDateElement = timeElements.find(element => {
+          const isCommentTimestamp = Boolean(element.closest('a[href*="/c/"]'));
+          const visibleText = (element.textContent || "").trim();
+          const titleText = (element.getAttribute("title") || "").trim();
+          const isRelativeAge = /^\\d+\\s*[smhdw]$/i.test(visibleText);
+          return !isCommentTimestamp && !isRelativeAge && Boolean(visibleText || titleText);
+        });
 
-        // Fallbacks for Instagram page variants where the timestamp is present
-        // in structured metadata rather than a visible <time> element.
+        if (reelDateElement) return reelDateElement.getAttribute("datetime");
+
+        // Keep metadata and structured-data fallbacks for Instagram variants.
         const metaSelectors = [
           'meta[property="article:published_time"]',
           'meta[property="og:video:release_date"]',
@@ -362,14 +433,6 @@ function createInstagramPublishedDateScraper({
             const found = findPublishedDate(JSON.parse(script.textContent || "null"));
             if (found) return found;
           } catch {}
-        }
-
-        // Instagram sometimes embeds this Unix timestamp in its page data.
-        const html = document.documentElement?.innerHTML || "";
-        const match = html.match(/"taken_at_timestamp"\s*:\s*(\d{10,13})/);
-        if (match) {
-          const numeric = Number(match[1]);
-          return new Date(numeric < 100000000000 ? numeric * 1000 : numeric).toISOString();
         }
         return null;
       });
