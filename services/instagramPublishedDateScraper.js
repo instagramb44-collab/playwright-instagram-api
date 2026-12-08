@@ -4,6 +4,7 @@ const { acquireBrowserSlot } = require("./browserCapacity");
 
 const NAVIGATION_TIMEOUT_MS = 60000;
 const PAGE_SETTLE_MS = 4000;
+const DATE_SELECTOR_WAIT_MS = 12000;
 
 function createHttpError(status, code, message) {
   const error = new Error(message);
@@ -105,10 +106,70 @@ function createInstagramPublishedDateScraper({
         throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
       }
 
-      // This is the exact primary extraction used by the user's proven local script.
+      // Keep the exact primary extraction used by the user's proven local script.
+      // Instagram can hydrate the Reel page after DOMContentLoaded, so wait for
+      // the time element instead of checking only once after a fixed delay.
+      await page.waitForFunction(
+        () => Boolean(document.querySelector("time[datetime]")),
+        { timeout: DATE_SELECTOR_WAIT_MS }
+      ).catch(() => {});
+
       const rawPublishedDate = await page.evaluate(() => {
         const timeElement = document.querySelector("time[datetime]");
-        return timeElement ? timeElement.getAttribute("datetime") : null;
+        if (timeElement) return timeElement.getAttribute("datetime");
+
+        // Fallbacks for Instagram page variants where the timestamp is present
+        // in structured metadata rather than a visible <time> element.
+        const metaSelectors = [
+          'meta[property="article:published_time"]',
+          'meta[property="og:video:release_date"]',
+          'meta[name="date"]'
+        ];
+        for (const selector of metaSelectors) {
+          const value = document.querySelector(selector)?.getAttribute("content");
+          if (value) return value;
+        }
+
+        const visited = new Set();
+        const findPublishedDate = (value) => {
+          if (!value || typeof value !== "object" || visited.has(value)) return null;
+          visited.add(value);
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              const found = findPublishedDate(item);
+              if (found) return found;
+            }
+            return null;
+          }
+          for (const key of ["uploadDate", "datePublished", "publishedTime", "taken_at_timestamp"]) {
+            const candidate = value[key];
+            if (typeof candidate === "string" && candidate.trim()) return candidate;
+            if (typeof candidate === "number" && Number.isFinite(candidate)) {
+              return new Date(candidate < 100000000000 ? candidate * 1000 : candidate).toISOString();
+            }
+          }
+          for (const nested of Object.values(value)) {
+            const found = findPublishedDate(nested);
+            if (found) return found;
+          }
+          return null;
+        };
+
+        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+          try {
+            const found = findPublishedDate(JSON.parse(script.textContent || "null"));
+            if (found) return found;
+          } catch {}
+        }
+
+        // Instagram sometimes embeds this Unix timestamp in its page data.
+        const html = document.documentElement?.innerHTML || "";
+        const match = html.match(/"taken_at_timestamp"\s*:\s*(\d{10,13})/);
+        if (match) {
+          const numeric = Number(match[1]);
+          return new Date(numeric < 100000000000 ? numeric * 1000 : numeric).toISOString();
+        }
+        return null;
       });
 
       const normalized = normalizePublishedDate(rawPublishedDate, now());
