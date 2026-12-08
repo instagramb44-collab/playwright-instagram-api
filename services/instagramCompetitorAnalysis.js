@@ -293,6 +293,87 @@ async function readProfileAndLatestTwoReels(page, username, profileUrl) {
   };
 }
 
+
+function extractPublishedAtFromTimestampElements(timeElements) {
+  if (!Array.isArray(timeElements)) return null;
+
+  const candidates = timeElements
+    .filter(item => item && item.insideCommentLink === false && typeof item.datetime === "string")
+    .map(item => {
+      const timestamp = Date.parse(item.datetime);
+      return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+    })
+    .filter(Boolean);
+
+  // The verified local Instagram workflow returns exactly two matching
+  // non-comment timestamps for the Reel publication time.
+  if (candidates.length !== 2 || candidates[0] !== candidates[1]) return null;
+  return candidates[0];
+}
+
+async function readPublishedAtForReel(page, profileUrl, reel) {
+  const shortcode = reel?.shortcode;
+  if (!shortcode) return null;
+
+  try {
+    // Keep the exact successful local sequence: profile -> exact Reel link
+    // -> video center click -> timestamp elements.
+    await page.goto(profileUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: NAVIGATION_TIMEOUT_MS
+    });
+    await page.waitForTimeout(5000);
+
+    const reelLink = page.locator(`a[href*="${shortcode}"]`).first();
+    await reelLink.waitFor({ state: "visible", timeout: 8000 });
+    await reelLink.click();
+    await page.waitForTimeout(5000);
+
+    if (!page.url().includes(shortcode)) return null;
+
+    const video = page.locator("video").first();
+    await video.waitFor({ state: "visible", timeout: 8000 });
+    const videoBox = await video.boundingBox();
+    if (!videoBox) return null;
+
+    // Use a coordinate click because Instagram's transparent overlay can
+    // intercept Playwright's element.click() on the video.
+    await page.mouse.click(
+      videoBox.x + videoBox.width / 2,
+      videoBox.y + videoBox.height / 2
+    );
+    await page.waitForTimeout(4000);
+
+    const timeElements = await page.locator("time[datetime]").evaluateAll(elements =>
+      elements.map(element => ({
+        datetime: element.getAttribute("datetime"),
+        insideCommentLink: Boolean(element.closest('a[href*="/c/"]'))
+      }))
+    );
+
+    return extractPublishedAtFromTimestampElements(timeElements);
+  } catch (error) {
+    console.warn("[Competitor Analysis] Reel publication date unavailable", {
+      shortcode,
+      errorName: error?.name || "UnknownError"
+    });
+    return null;
+  }
+}
+
+async function addPublishedAtToLatestReels(page, profileUrl, reels) {
+  const enriched = [];
+  for (const reel of reels.slice(0, MAX_REELS)) {
+    const publishedAt = await readPublishedAtForReel(page, profileUrl, reel);
+    enriched.push({
+      ...reel,
+      publishedAt,
+      publishedAtStatus: publishedAt ? "completed" : "unavailable"
+    });
+  }
+  return enriched;
+}
+
 async function analyzeInstagramCompetitor(userId, input) {
   const target = normalizeInstagramProfileInput(input);
   if (!target) throw createHttpError(400, "INVALID_INSTAGRAM_PROFILE", "Enter a valid Instagram username or profile URL.");
@@ -405,11 +486,19 @@ async function analyzeInstagramCompetitor(userId, input) {
       }))
     });
 
+    // Add publication timestamps only after the existing follower and
+    // latest-two-Reels view extraction has completed. Do not alter that logic.
+    const reelsWithPublishedAt = await addPublishedAtToLatestReels(
+      page,
+      target.profileUrl,
+      reels
+    );
+
     return {
       profileUrl: target.profileUrl,
       analyzedAt: new Date().toISOString(),
       ...profile,
-      reels: reels.slice(0, MAX_REELS)
+      reels: reelsWithPublishedAt
     };
   } catch (error) {
     if (error.status) throw error;
@@ -435,4 +524,5 @@ module.exports = {
   normalizeInstagramProfileInput,
   normalizeProfileData,
   parseInstagramCount,
+  extractPublishedAtFromTimestampElements
 };
