@@ -45,12 +45,17 @@ function createInstagramPublishedDateScraper({
       throw createHttpError(409, "INSTAGRAM_NOT_CONNECTED", "Connect your Instagram account before extracting a Reel publication date.");
     }
 
-    const instagramCookies = Array.isArray(storageState.cookies)
-      ? storageState.cookies.filter(cookie => /(^|\\.)instagram\\.com$/i.test(cookie.domain || ""))
-      : [];
+    const allCookies = Array.isArray(storageState.cookies) ? storageState.cookies : [];
+    const instagramCookies = allCookies.filter(cookie => {
+      const domain = String(cookie.domain || "").replace(/^\./, "").toLowerCase();
+      return domain === "instagram.com" || domain.endsWith(".instagram.com");
+    });
     console.info("[Published Date] restored session summary", {
-      cookieCount: instagramCookies.length,
+      totalCookieCount: allCookies.length,
+      instagramCookieCount: instagramCookies.length,
       sessionCookiePresent: instagramCookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value)),
+      instagramCookieNames: instagramCookies.map(cookie => cookie.name),
+      instagramCookieDomains: [...new Set(instagramCookies.map(cookie => cookie.domain))],
       originCount: Array.isArray(storageState.origins) ? storageState.origins.length : 0
     });
 
