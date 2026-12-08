@@ -122,7 +122,6 @@ function createInstagramPublishedDateScraper({
       // Capture only safe metadata about Instagram's data responses. Never read
       // response bodies or log query strings, cookies, headers, or user content.
       const instagramResponseSummaries = [];
-      const targetShortcode = new URL(reelUrl).pathname.match(/\\/(?:reel|reels)\\/([^/]+)/i)?.[1] || null;
       let capturedTargetPublishedDate = null;
       page.on("response", async response => {
         try {
@@ -374,7 +373,7 @@ function createInstagramPublishedDateScraper({
             const isCommentTimestamp = Boolean(element.closest('a[href*="/c/"]'));
             const visibleText = (element.textContent || "").trim();
             const titleText = (element.getAttribute("title") || "").trim();
-            const isRelativeAge = /^\\d+\\s*[smhdw]$/i.test(visibleText);
+            const isRelativeAge = /^\d+\s*[smhdw]$/i.test(visibleText);
             return !isCommentTimestamp && !isRelativeAge && Boolean(visibleText || titleText);
           });
         }, { timeout: DATE_SELECTOR_WAIT_MS }).catch(() => {});
@@ -386,7 +385,7 @@ function createInstagramPublishedDateScraper({
           const isCommentTimestamp = Boolean(element.closest('a[href*="/c/"]'));
           const visibleText = (element.textContent || "").trim();
           const titleText = (element.getAttribute("title") || "").trim();
-          const isRelativeAge = /^\\d+\\s*[smhdw]$/i.test(visibleText);
+          const isRelativeAge = /^\d+\s*[smhdw]$/i.test(visibleText);
           return !isCommentTimestamp && !isRelativeAge && Boolean(visibleText || titleText);
         });
 
