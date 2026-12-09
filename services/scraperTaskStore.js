@@ -191,6 +191,7 @@ async function claimNextPendingItem(workerId) {
   const candidates = await platformRequest("scraper_job_items?" + queryString({
     select: "id,job_id,user_id,input_url,normalized_url,item_type,attempt_count,max_attempts",
     status: "eq.pending",
+    item_type: "eq.published_date",
     available_at: "lte." + new Date().toISOString(),
     order: "created_at.asc",
     limit: "1"
