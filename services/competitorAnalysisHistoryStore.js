@@ -136,7 +136,7 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
     if (/^[A-Za-z0-9_-]{5,20}$/.test(trimmed)) return trimmed;
     try {
       const parsed = new URL(trimmed);
-      const match = parsed.pathname.match(/^\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)\/?$/i);
+      const match = parsed.pathname.match(/(?:^|\/)(?:reel|reels|p)\/([A-Za-z0-9_-]+)\/?$/i);
       return match ? match[1] : null;
     } catch {
       return null;
