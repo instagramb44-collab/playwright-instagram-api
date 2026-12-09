@@ -8,16 +8,15 @@ const {
   fetchJob,
   updateJob,
   refreshJobProgress,
-  recoverExpiredItemLocks
+  recoverExpiredItemLocks,
+  getNextQueueWakeDelayMs
 } = require("./scraperTaskStore");
 
 const WORKER_ID = "reeldata-api-" + process.pid + "-" + randomUUID();
 const POLL_INTERVAL_MS = 4000;
-const LOCK_RECOVERY_INTERVAL_MS = 60000;
-
 let processorStarted = false;
 let draining = false;
-let lastLockRecoveryAt = 0;
+let scheduledWakeTimer = null;
 
 function retryDelayMs(attemptCount) {
   return Math.min(60000, 10000 * Math.max(1, attemptCount));
@@ -121,15 +120,21 @@ async function processClaimedItem(item) {
   }
 }
 
+function scheduleQueueWake(delayMs) {
+  if (scheduledWakeTimer) clearTimeout(scheduledWakeTimer);
+  scheduledWakeTimer = setTimeout(() => {
+    scheduledWakeTimer = null;
+    wakePubRunTaskProcessor();
+  }, Math.max(1000, delayMs));
+  scheduledWakeTimer.unref();
+}
+
 async function drainPubRunQueue() {
   if (draining) return;
   draining = true;
 
   try {
-    if (Date.now() - lastLockRecoveryAt >= LOCK_RECOVERY_INTERVAL_MS) {
-      await recoverExpiredItemLocks(5);
-      lastLockRecoveryAt = Date.now();
-    }
+    await recoverExpiredItemLocks(5);
 
     // Deliberately sequential: the existing Render service has one shared
     // Chromium slot and Pub Run must not start parallel Instagram browsers.
@@ -138,17 +143,27 @@ async function drainPubRunQueue() {
       if (!item) break;
       await processClaimedItem(item);
     }
+
+    const nextWakeDelay = await getNextQueueWakeDelayMs();
+    if (nextWakeDelay !== null) scheduleQueueWake(nextWakeDelay);
   } catch (error) {
     console.error("[Pub Run] Queue processor cycle failed:", error.message);
+    // A temporary database failure should not strand a durable task forever.
+    scheduleQueueWake(30000);
   } finally {
     draining = false;
   }
 }
 
 function wakePubRunTaskProcessor() {
+  if (scheduledWakeTimer) {
+    clearTimeout(scheduledWakeTimer);
+    scheduledWakeTimer = null;
+  }
   setImmediate(() => {
     drainPubRunQueue().catch(error => {
       console.error("[Pub Run] Queue wake failed:", error.message);
+      scheduleQueueWake(30000);
     });
   });
 }
@@ -157,10 +172,9 @@ function startPubRunTaskProcessor() {
   if (processorStarted) return;
   processorStarted = true;
 
-  // This loop lives inside the existing Render web service; it does not create
-  // a separate paid worker. Supabase is the durable source of task state.
-  const timer = setInterval(wakePubRunTaskProcessor, POLL_INTERVAL_MS);
-  timer.unref();
+  // This processor lives inside the existing Render web service; it does not
+  // create a separate paid worker. Supabase is the durable source of task state.
+  // It wakes on startup, task submission, and scheduled retry/lease recovery.
   wakePubRunTaskProcessor();
 }
 
