@@ -69,14 +69,21 @@ async function createPubRunTask(userId, items) {
   const uniqueItems = [];
   const seenUrls = new Set();
   for (const item of items) {
+    if (!itemMetadata[item.normalizedUrl]) {
+      itemMetadata[item.normalizedUrl] = {
+        username: item.username,
+        shortcode: item.shortcode,
+        analysisId: item.analysisId,
+        analysisTargets: []
+      };
+    }
+    const targets = itemMetadata[item.normalizedUrl].analysisTargets;
+    if (!targets.some(target => target.analysisId === item.analysisId && target.shortcode === item.shortcode)) {
+      targets.push({ analysisId: item.analysisId, shortcode: item.shortcode });
+    }
     if (seenUrls.has(item.normalizedUrl)) continue;
     seenUrls.add(item.normalizedUrl);
     uniqueItems.push(item);
-    itemMetadata[item.normalizedUrl] = {
-      username: item.username,
-      shortcode: item.shortcode,
-      analysisId: item.analysisId
-    };
   }
 
   const createdJobs = await platformRequest("scraper_jobs?select=id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,created_at,started_at,completed_at", {
