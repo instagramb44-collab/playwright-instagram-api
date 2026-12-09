@@ -121,6 +121,35 @@ async function fetchCompetitorAnalysisById(userId, historyId) {
 }
 
 
+async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, publishedAt) {
+  const history = await fetchCompetitorAnalysisById(userId, historyId);
+  if (!history) {
+    const error = new Error("Competitor analysis not found.");
+    error.status = 404;
+    throw error;
+  }
+
+  const reels = Array.isArray(history.reels_data) ? history.reels_data : [];
+  const index = reels.findIndex(reel =>
+    reel && typeof reel === "object" && reel.shortcode === shortcode
+  );
+  if (index < 0) {
+    const error = new Error("Reel was not found in this competitor analysis.");
+    error.status = 404;
+    throw error;
+  }
+
+  const updatedReels = reels.map((reel, reelIndex) =>
+    reelIndex === index
+      ? { ...reel, publishedAt, publishedAtStatus: "completed" }
+      : reel
+  );
+  await updateCompetitorAnalysisHistory(userId, historyId, {
+    reels_data: updatedReels
+  });
+  return updatedReels[index];
+}
+
 async function failStaleCompetitorAnalyses(olderThanMinutes = 10) {
   const minutes = Number.isFinite(olderThanMinutes)
     ? Math.min(60, Math.max(5, Math.floor(olderThanMinutes)))
@@ -148,5 +177,6 @@ module.exports = {
   createCompetitorAnalysisHistory,
   updateCompetitorAnalysisHistory,
   fetchCompetitorAnalysisHistory,
-  fetchCompetitorAnalysisById
+  fetchCompetitorAnalysisById,
+  updateCompetitorReelPublishedAt
 };
