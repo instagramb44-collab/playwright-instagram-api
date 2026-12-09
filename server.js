@@ -11,6 +11,7 @@ const {
   updateCompetitorAnalysisHistory,
   fetchCompetitorAnalysisHistory,
   fetchCompetitorAnalysisById,
+  updateCompetitorReelPublishedAt,
   failStaleCompetitorAnalyses
 } = require("./services/competitorAnalysisHistoryStore");
 const { loadStorageState } = require("./services/instagramConnectionStore");
@@ -48,7 +49,7 @@ app.use((req, res, next) => {
   if (origin && isAllowedOrigin(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
   }
 
@@ -301,6 +302,32 @@ app.post("/api/competitor-analysis", requireSupabaseUser, async (req, res, next)
         console.error("[Competitor Analysis] Failed to update history status:", historyError.message);
       });
     }
+    return next(error);
+  }
+});
+
+app.patch("/api/competitor-analysis/:analysisId/reels/:shortcode/published-date", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const shortcode = String(req.params.shortcode || "");
+    const publishedAt = typeof req.body?.publishedAt === "string"
+      ? req.body.publishedAt.trim()
+      : "";
+    if (!/^[A-Za-z0-9_-]{5,20}$/.test(shortcode)) {
+      return res.status(400).json({ error: "Invalid Reel shortcode.", code: "INVALID_REEL_SHORTCODE" });
+    }
+    const parsedDate = Date.parse(publishedAt);
+    if (!publishedAt || !Number.isFinite(parsedDate)) {
+      return res.status(400).json({ error: "A valid Reel publication date is required.", code: "INVALID_PUBLISHED_DATE" });
+    }
+    const updatedReel = await updateCompetitorReelPublishedAt(
+      req.user.id,
+      req.params.analysisId,
+      shortcode,
+      new Date(parsedDate).toISOString()
+    );
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ success: true, reel: updatedReel });
+  } catch (error) {
     return next(error);
   }
 });
