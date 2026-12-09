@@ -130,9 +130,31 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
   }
 
   const reels = Array.isArray(history.reels_data) ? history.reels_data : [];
-  const index = reels.findIndex(reel =>
-    reel && typeof reel === "object" && reel.shortcode === shortcode
-  );
+  const normalizeShortcode = (value) => {
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    if (/^[A-Za-z0-9_-]{5,20}$/.test(trimmed)) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      const match = parsed.pathname.match(/^\\/(?:reel|reels|p)\\/([A-Za-z0-9_-]+)\\/?$/i);
+      return match ? match[1] : null;
+    } catch {
+      return null;
+    }
+  };
+  const index = reels.findIndex(reel => {
+    if (!reel || typeof reel !== "object") return false;
+    const storedShortcodes = [
+      reel.shortcode,
+      reel.reelShortcode,
+      reel.reel_shortcode,
+      reel.reelUrl,
+      reel.reel_url,
+      reel.url,
+      reel.permalink
+    ].map(normalizeShortcode).filter(Boolean);
+    return storedShortcodes.includes(shortcode);
+  });
   if (index < 0) {
     const error = new Error("Reel was not found in this competitor analysis.");
     error.status = 404;
