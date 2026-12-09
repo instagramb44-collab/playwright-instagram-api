@@ -171,7 +171,7 @@ async function fetchJobResults(jobId, userId) {
 
 async function fetchTaskForUser(jobId, userId) {
   const job = await fetchJob(jobId, userId);
-  if (!job) return null;
+  if (!job || job.job_type !== "pub_run") return null;
   const [items, results] = await Promise.all([
     fetchJobItems(jobId, userId),
     fetchJobResults(jobId, userId)
@@ -307,6 +307,7 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
   const expired = await platformRequest("scraper_job_items?" + queryString({
     select: "id,attempt_count,max_attempts",
     status: "eq.processing",
+    item_type: "eq.published_date",
     locked_at: "lt." + cutoff
   }));
   for (const item of expired) {
@@ -324,7 +325,7 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
 
 async function cancelTask(jobId, userId) {
   const job = await fetchJob(jobId, userId);
-  if (!job) return null;
+  if (!job || job.job_type !== "pub_run") return null;
   if (["completed", "partially_completed", "failed", "cancelled"].includes(job.status)) {
     return fetchTaskForUser(jobId, userId);
   }
