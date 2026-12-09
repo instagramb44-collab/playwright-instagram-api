@@ -305,7 +305,7 @@ async function refreshJobProgress(jobId, userId) {
 async function recoverExpiredItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
-    select: "id,attempt_count,max_attempts",
+    select: "id,job_id,user_id,attempt_count,max_attempts",
     status: "eq.processing",
     item_type: "eq.published_date",
     locked_at: "lt." + cutoff
@@ -319,8 +319,38 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
       locked_by: null,
       error_message: "The previous API process stopped before this Reel finished."
     });
+    await refreshJobProgress(item.job_id, item.user_id);
   }
   return expired.length;
+}
+
+async function getNextQueueWakeDelayMs() {
+  const [pending, processing] = await Promise.all([
+    platformRequest("scraper_job_items?" + queryString({
+      select: "available_at",
+      status: "eq.pending",
+      item_type: "eq.published_date",
+      order: "available_at.asc",
+      limit: "1"
+    })),
+    platformRequest("scraper_job_items?" + queryString({
+      select: "locked_at",
+      status: "eq.processing",
+      item_type: "eq.published_date",
+      order: "locked_at.asc",
+      limit: "1"
+    }))
+  ]);
+
+  const now = Date.now();
+  const delays = [];
+  if (pending[0]?.available_at) {
+    delays.push(Math.max(1000, Date.parse(pending[0].available_at) - now));
+  }
+  if (processing[0]?.locked_at) {
+    delays.push(Math.max(1000, Date.parse(processing[0].locked_at) + 5 * 60 * 1000 - now));
+  }
+  return delays.length ? Math.min(...delays) : null;
 }
 
 async function cancelTask(jobId, userId) {
@@ -360,5 +390,6 @@ module.exports = {
   updateJob,
   refreshJobProgress,
   recoverExpiredItemLocks,
+  getNextQueueWakeDelayMs,
   cancelTask
 };
