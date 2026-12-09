@@ -13,9 +13,9 @@ const {
 } = require("./scraperTaskStore");
 
 const WORKER_ID = "reeldata-api-" + process.pid + "-" + randomUUID();
-const POLL_INTERVAL_MS = 4000;
 let processorStarted = false;
 let draining = false;
+let wakeRequested = false;
 let scheduledWakeTimer = null;
 
 function retryDelayMs(attemptCount) {
@@ -152,10 +152,18 @@ async function drainPubRunQueue() {
     scheduleQueueWake(30000);
   } finally {
     draining = false;
+    if (wakeRequested) {
+      wakeRequested = false;
+      wakePubRunTaskProcessor();
+    }
   }
 }
 
 function wakePubRunTaskProcessor() {
+  if (draining) {
+    wakeRequested = true;
+    return;
+  }
   if (scheduledWakeTimer) {
     clearTimeout(scheduledWakeTimer);
     scheduledWakeTimer = null;
