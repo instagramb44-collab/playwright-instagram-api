@@ -71,12 +71,17 @@ async function processClaimedItem(item) {
     await saveScraperResult(item, metadata, result);
 
     if (result.status === "completed" && result.publishedDate) {
-      await updateCompetitorReelPublishedAt(
-        item.user_id,
-        metadata.analysisId,
-        metadata.shortcode,
-        result.publishedDate
-      );
+      const historyTargets = metadata.analysisTargets?.length
+        ? metadata.analysisTargets
+        : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+      for (const target of historyTargets) {
+        await updateCompetitorReelPublishedAt(
+          item.user_id,
+          target.analysisId,
+          target.shortcode,
+          result.publishedDate
+        );
+      }
     }
 
     await markItem(item.id, {
