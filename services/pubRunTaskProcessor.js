@@ -1,5 +1,8 @@
 const { randomUUID } = require("node:crypto");
-const { scrapeInstagramPublishedDate } = require("./instagramPublishedDateScraper");
+const {
+  scrapeInstagramPublishedDate,
+  closePublishedDateBrowserSession
+} = require("./instagramPublishedDateScraper");
 const { updateCompetitorReelPublishedAt } = require("./competitorAnalysisHistoryStore");
 const {
   claimNextPendingItem,
@@ -151,6 +154,9 @@ async function drainPubRunQueue() {
     // A temporary database failure should not strand a durable task forever.
     scheduleQueueWake(30000);
   } finally {
+    await closePublishedDateBrowserSession().catch(error => {
+      console.warn("[Pub Run] Reusable browser session cleanup failed:", error.message);
+    });
     draining = false;
     if (wakeRequested) {
       wakeRequested = false;
