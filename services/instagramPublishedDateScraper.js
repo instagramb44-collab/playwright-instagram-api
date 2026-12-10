@@ -5,6 +5,8 @@ const { acquireBrowserSlot } = require("./browserCapacity");
 const NAVIGATION_TIMEOUT_MS = 60000;
 const PAGE_SETTLE_MS = 4000;
 const DATE_SELECTOR_WAIT_MS = 12000;
+const PROFILE_GRID_MAX_SCROLLS = 12;
+const PROFILE_GRID_SCROLL_DELAY_MS = 900;
 
 const BROWSER_SESSION_IDLE_MS = 30000;
 let activeBrowserSession = null;
@@ -117,6 +119,70 @@ function createHttpError(status, code, message) {
   error.status = status;
   error.code = code;
   return error;
+}
+
+async function findTargetReelInProfileGrid(page, shortcode) {
+  const targetLink = page.locator(
+    `a[href="/reel/${shortcode}/"], a[href="/p/${shortcode}/"], a[href*="/reel/${shortcode}/"], a[href*="/p/${shortcode}/"]`
+  ).first();
+
+  // First check the initially rendered grid without scrolling.
+  try {
+    await targetLink.waitFor({ state: "visible", timeout: 5000 });
+    return { locator: targetLink, scrollAttempts: 0 };
+  } catch {
+    // The requested Reel may be further down in Instagram's lazy-loaded grid.
+  }
+
+  let unchangedBottomPasses = 0;
+
+  for (let attempt = 1; attempt <= PROFILE_GRID_MAX_SCROLLS; attempt += 1) {
+    const before = await page.evaluate(() => {
+      const scroller = document.scrollingElement || document.documentElement;
+      return {
+        top: scroller.scrollTop,
+        height: scroller.scrollHeight,
+        viewport: window.innerHeight
+      };
+    });
+
+    await page.evaluate(() => {
+      const scroller = document.scrollingElement || document.documentElement;
+      const step = Math.max(window.innerHeight * 0.8, 600);
+      scroller.scrollTop = Math.min(scroller.scrollTop + step, scroller.scrollHeight);
+    });
+    await page.waitForTimeout(PROFILE_GRID_SCROLL_DELAY_MS);
+
+    if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
+      return { locator: targetLink, scrollAttempts: attempt };
+    }
+
+    const after = await page.evaluate(() => {
+      const scroller = document.scrollingElement || document.documentElement;
+      return {
+        top: scroller.scrollTop,
+        height: scroller.scrollHeight,
+        viewport: window.innerHeight
+      };
+    });
+    const atBottom = after.top + after.viewport >= after.height - 8;
+    const noProgress = after.top <= before.top && after.height <= before.height;
+
+    if (atBottom && noProgress) {
+      unchangedBottomPasses += 1;
+    } else {
+      unchangedBottomPasses = 0;
+    }
+
+    // Stop when Instagram has reached the end and two further checks load nothing.
+    if (unchangedBottomPasses >= 2) break;
+  }
+
+  if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
+    return { locator: targetLink, scrollAttempts: PROFILE_GRID_MAX_SCROLLS };
+  }
+
+  return { locator: null, scrollAttempts: PROFILE_GRID_MAX_SCROLLS };
 }
 
 function normalizePublishedDate(rawDate, now = Date.now()) {
@@ -407,22 +473,28 @@ function createInstagramPublishedDateScraper({
         throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
       }
 
-      // The Reels Research page supplies the username and only lists the
-      // competitor's latest Reels. Match the exact shortcode, never a nearby
-      // or recommended Reel.
-      const targetReelLink = page.locator(
-        `a[href="/reel/${targetShortcode}/"], a[href="/p/${targetShortcode}/"], a[href*="/reel/${targetShortcode}/"], a[href*="/p/${targetShortcode}/"]`
-      ).first();
+      // Match the exact shortcode. If it is not in the initially rendered
+      // grid, progressively scroll so Instagram can lazy-load older grid items.
+      // Never open a nearby or recommended Reel.
+      const gridLookup = await findTargetReelInProfileGrid(page, targetShortcode);
+      const targetReelLink = gridLookup.locator;
 
-      try {
-        await targetReelLink.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS + 8000 });
-      } catch {
+      if (!targetReelLink) {
+        console.warn("[Published Date] exact Reel not found after profile grid scan", {
+          targetShortcode,
+          scrollAttempts: gridLookup.scrollAttempts
+        });
         throw createHttpError(
           422,
           "INSTAGRAM_REEL_NOT_IN_PROFILE_GRID",
-          "Instagram did not show this Reel in the profile grid. Please retry later."
+          "Instagram did not show this Reel after checking the loaded profile grid. Please retry later."
         );
       }
+
+      console.info("[Published Date] exact Reel found in profile grid", {
+        targetShortcode,
+        scrollAttempts: gridLookup.scrollAttempts
+      });
 
       await targetReelLink.click({ timeout: 15000 });
       await page.waitForTimeout(PAGE_SETTLE_MS);
