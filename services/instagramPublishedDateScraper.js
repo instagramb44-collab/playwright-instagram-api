@@ -6,6 +6,112 @@ const NAVIGATION_TIMEOUT_MS = 60000;
 const PAGE_SETTLE_MS = 4000;
 const DATE_SELECTOR_WAIT_MS = 12000;
 
+const BROWSER_SESSION_IDLE_MS = 30000;
+let activeBrowserSession = null;
+let browserSessionCreation = null;
+
+async function closePublishedDateBrowserSession(expectedSession = null) {
+  const session = activeBrowserSession;
+  if (!session || (expectedSession && session !== expectedSession) || session.busy) return false;
+  activeBrowserSession = null;
+  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  if (session.context) await session.context.close().catch(() => {});
+  if (session.browser) await session.browser.close().catch(() => {});
+  if (session.releaseSlot) session.releaseSlot();
+  console.info("[Published Date] reused browser session closed");
+  return true;
+}
+
+async function acquirePublishedDateBrowserSession(userId, storageState, chromiumDriver, acquireSlot) {
+  if (browserSessionCreation) await browserSessionCreation;
+
+  if (activeBrowserSession && activeBrowserSession.userId !== userId) {
+    if (activeBrowserSession.busy) {
+      throw createHttpError(429, "INSTAGRAM_BROWSER_CAPACITY", "The Instagram browser is currently processing another request. Please try again shortly.");
+    }
+    await closePublishedDateBrowserSession(activeBrowserSession);
+  }
+
+  if (activeBrowserSession && !activeBrowserSession.browser.isConnected()) {
+    activeBrowserSession.busy = false;
+    await closePublishedDateBrowserSession(activeBrowserSession);
+  }
+
+  if (activeBrowserSession) {
+    if (activeBrowserSession.busy) {
+      throw createHttpError(429, "INSTAGRAM_BROWSER_CAPACITY", "The Instagram browser is currently processing another request. Please try again shortly.");
+    }
+    if (activeBrowserSession.cleanupTimer) clearTimeout(activeBrowserSession.cleanupTimer);
+    activeBrowserSession.cleanupTimer = null;
+    activeBrowserSession.busy = true;
+    return activeBrowserSession;
+  }
+
+  browserSessionCreation = (async () => {
+    const releaseSlot = acquireSlot("published-date");
+    let browser;
+    let context;
+    try {
+      browser = await chromiumDriver.launch({
+        headless: true,
+        args: [
+          "--no-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-background-networking",
+          "--disable-extensions",
+          "--disable-default-apps",
+          "--disable-sync",
+          "--disable-gpu",
+          "--disable-software-rasterizer",
+          "--renderer-process-limit=1",
+          "--metrics-recording-only",
+          "--mute-audio"
+        ]
+      });
+      context = await browser.newContext({
+        storageState,
+        viewport: { width: 1280, height: 800 },
+        deviceScaleFactor: 1,
+        locale: "en-US",
+        reducedMotion: "reduce"
+      });
+      activeBrowserSession = {
+        userId,
+        browser,
+        context,
+        releaseSlot,
+        busy: true,
+        cleanupTimer: null
+      };
+      console.info("[Published Date] launched reusable browser session");
+      return activeBrowserSession;
+    } catch (error) {
+      if (context) await context.close().catch(() => {});
+      if (browser) await browser.close().catch(() => {});
+      releaseSlot();
+      throw error;
+    }
+  })();
+
+  try {
+    return await browserSessionCreation;
+  } finally {
+    browserSessionCreation = null;
+  }
+}
+
+function releasePublishedDateBrowserSession(session) {
+  if (!session || activeBrowserSession !== session) return;
+  session.busy = false;
+  if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+  session.cleanupTimer = setTimeout(() => {
+    closePublishedDateBrowserSession(session).catch(error => {
+      console.warn("[Published Date] idle browser cleanup failed:", error.message);
+    });
+  }, BROWSER_SESSION_IDLE_MS);
+  session.cleanupTimer.unref?.();
+}
+
 function createHttpError(status, code, message) {
   const error = new Error(message);
   error.status = status;
@@ -71,40 +177,20 @@ function createInstagramPublishedDateScraper({
       originCount: Array.isArray(storageState.origins) ? storageState.origins.length : 0
     });
 
-    let browser;
-    let context;
-    let releaseSlot;
+    let session;
+    let page;
 
     try {
-      // Use the same global browser capacity guard as existing Instagram jobs.
-      // This is a separate extraction operation, not a second parallel browser.
-      releaseSlot = acquireSlot("published-date");
-      browser = await chromiumDriver.launch({
-        headless: true,
-        args: [
-          "--no-sandbox",
-          "--disable-dev-shm-usage",
-          "--disable-background-networking",
-          "--disable-extensions",
-          "--disable-default-apps",
-          "--disable-sync",
-          "--disable-gpu",
-          "--disable-software-rasterizer",
-          "--renderer-process-limit=1",
-          "--metrics-recording-only",
-          "--mute-audio"
-        ]
-      });
-
-      context = await browser.newContext({
+      // Reuse one authenticated Chromium context across sequential Pub Run items.
+      // The global capacity guard remains held for the lifetime of this context.
+      session = await acquirePublishedDateBrowserSession(
+        userId,
         storageState,
-        viewport: { width: 1280, height: 800 },
-        deviceScaleFactor: 1,
-        locale: "en-US",
-        reducedMotion: "reduce"
-      });
-
-      const page = await context.newPage();
+        chromiumDriver,
+        acquireSlot
+      );
+      const context = session.context;
+      page = await context.newPage();
 
       // Pub Run only needs the Reel document, scripts, styles, and data requests.
       // Avoid downloading large media assets that can push the small Render
@@ -473,9 +559,8 @@ function createInstagramPublishedDateScraper({
       });
       throw createHttpError(502, "INSTAGRAM_PUBLISHED_DATE_FAILED", "Unable to extract this Reel's publication date right now.");
     } finally {
-      if (context) await context.close().catch(() => {});
-      if (browser) await browser.close().catch(() => {});
-      if (releaseSlot) releaseSlot();
+      if (page) await page.close().catch(() => {});
+      if (session) releasePublishedDateBrowserSession(session);
     }
   };
 }
@@ -489,5 +574,6 @@ const scrapeInstagramPublishedDate = createInstagramPublishedDateScraper({
 module.exports = {
   scrapeInstagramPublishedDate,
   createInstagramPublishedDateScraper,
-  normalizePublishedDate
+  normalizePublishedDate,
+  closePublishedDateBrowserSession
 };
