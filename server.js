@@ -40,6 +40,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const ALLOWED_ORIGINS = new Set([
+  "https://reeldata-platform.vercel.app",
   "https://reeldata-platform65.vercel.app",
   "https://reeldata-platform65-1cqryikny-instagramb44-8528.vercel.app",
   "https://reeldata-platform-9ug5.vercel.app",
