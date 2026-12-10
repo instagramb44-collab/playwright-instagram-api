@@ -18,6 +18,16 @@ const { loadStorageState } = require("./services/instagramConnectionStore");
 const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./services/creatorLookupHistoryStore");
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
 const {
+  createPubRunTask,
+  fetchTaskForUser,
+  fetchRecentTasksForUser,
+  cancelTask
+} = require("./services/scraperTaskStore");
+const {
+  startPubRunTaskProcessor,
+  wakePubRunTaskProcessor
+} = require("./services/pubRunTaskProcessor");
+const {
   startLoginSession,
   getFrame,
   sendInput,
@@ -91,6 +101,102 @@ function validateReelUrl(input) {
 app.get("/health", (req, res) => {
   res.json({ status: "online", service: "ReelData API" });
 });
+ 
+// Durable Pub Run task endpoints. The queue state lives in Platform Supabase,
+// so the task is not tied to the browser tab or the Reels Research component.
+app.post("/api/tasks/pub-run", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const submittedItems = req.body?.items;
+    if (!Array.isArray(submittedItems) || submittedItems.length === 0) {
+      return res.status(400).json({ error: "Select at least one Reel to run Pub Run." });
+    }
+    if (submittedItems.length > 100) {
+      return res.status(400).json({ error: "Maximum 100 Reels allowed per Pub Run task." });
+    }
+
+    const items = [];
+    for (const submitted of submittedItems) {
+      const parsed = typeof submitted?.reelUrl === "string"
+        ? validateReelUrl(submitted.reelUrl)
+        : null;
+      const username = typeof submitted?.username === "string"
+        ? submitted.username.trim().replace(/^@+/, "")
+        : "";
+      const shortcode = typeof submitted?.shortcode === "string"
+        ? submitted.shortcode.trim()
+        : "";
+      const analysisId = typeof submitted?.analysisId === "string"
+        ? submitted.analysisId.trim()
+        : "";
+
+      if (!parsed || !/^[A-Za-z0-9._]{1,30}$/.test(username) ||
+          shortcode !== parsed.shortcode ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(analysisId)) {
+        return res.status(400).json({
+          error: "One or more selected Reels have invalid URL, username, shortcode, or analysis details.",
+          code: "INVALID_PUB_RUN_ITEM"
+        });
+      }
+
+      items.push({
+        inputUrl: submitted.reelUrl,
+        normalizedUrl: parsed.normalizedUrl,
+        username,
+        shortcode,
+        analysisId
+      });
+    }
+
+    const job = await createPubRunTask(req.user.id, items);
+    const task = await fetchTaskForUser(job.id, req.user.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(202).json(task);
+    wakePubRunTaskProcessor();
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.get("/api/tasks", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const type = typeof req.query.type === "string" ? req.query.type : "pub_run";
+    if (type !== "pub_run") {
+      return res.status(400).json({ error: "Unsupported task type." });
+    }
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, 50)
+      : 20;
+    const tasks = await fetchRecentTasksForUser(req.user.id, limit);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ items: tasks });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.get("/api/tasks/:taskId", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const task = await fetchTaskForUser(req.params.taskId, req.user.id);
+    if (!task) return res.status(404).json({ error: "Task not found." });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(task);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.delete("/api/tasks/:taskId", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const task = await cancelTask(req.params.taskId, req.user.id);
+    if (!task) return res.status(404).json({ error: "Task not found." });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(task);
+  } catch (error) {
+    return next(error);
+  }
+});
+
 
 // Instagram connection status is scoped to the verified Supabase user.
 app.get("/api/instagram/connection", requireSupabaseUser, async (req, res, next) => {
@@ -522,6 +628,8 @@ async function recoverStaleCompetitorAnalyses() {
 recoverStaleCompetitorAnalyses();
 const staleAnalysisRecoveryTimer = setInterval(recoverStaleCompetitorAnalyses, 60 * 1000);
 staleAnalysisRecoveryTimer.unref();
+
+startPubRunTaskProcessor();
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`ReelData API running on port ${PORT}`);
