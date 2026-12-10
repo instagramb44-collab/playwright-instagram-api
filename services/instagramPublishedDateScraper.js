@@ -135,8 +135,10 @@ async function findTargetReelInProfileGrid(page, shortcode) {
   }
 
   let unchangedBottomPasses = 0;
+  let scrollAttempts = 0;
 
   for (let attempt = 1; attempt <= PROFILE_GRID_MAX_SCROLLS; attempt += 1) {
+    scrollAttempts = attempt;
     const before = await page.evaluate(() => {
       const scroller = document.scrollingElement || document.documentElement;
       return {
@@ -179,10 +181,10 @@ async function findTargetReelInProfileGrid(page, shortcode) {
   }
 
   if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
-    return { locator: targetLink, scrollAttempts: PROFILE_GRID_MAX_SCROLLS };
+    return { locator: targetLink, scrollAttempts };
   }
 
-  return { locator: null, scrollAttempts: PROFILE_GRID_MAX_SCROLLS };
+  return { locator: null, scrollAttempts };
 }
 
 function normalizePublishedDate(rawDate, now = Date.now()) {
