@@ -6,7 +6,7 @@ const {
   closePublishedDateBrowserSession
 } = require("../services/instagramPublishedDateScraper");
 
-function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
+function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate ? [rawDate, rawDate] : [], responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0 };
   let currentUrl = "https://www.instagram.com/test_creator/";
   const page = {
@@ -37,7 +37,8 @@ function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState =
           currentUrl = "https://www.instagram.com/reel/AbCd123/";
         }
       },
-      evaluateAll: async () => { calls.evaluated += 1; return rawDate ? [rawDate, rawDate] : []; },
+      getAttribute: async name => selector === "time" && name === "datetime" ? firstTimeDate : null,
+      evaluateAll: async () => { calls.evaluated += 1; return timeValues; },
       count: async () => selector.includes("/reel/AbCd123/") ? 1 : 0,
       isVisible: async () => true
     })
@@ -70,6 +71,23 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
   assert.equal(calls.contextClosed, 1);
   assert.equal(calls.browserClosed, 1);
   assert.equal(calls.released, 1);
+});
+
+test("uses the first Reel timestamp when Instagram also renders distinct comment timestamps", async () => {
+  const publishedDate = "2026-11-22T22:16:25.000Z";
+  const { scraper, cleanup } = createHarness({
+    firstTimeDate: publishedDate,
+    timeValues: [
+      publishedDate,
+      "2026-11-22T22:16:57.000Z",
+      "2026-11-23T04:04:24.000Z",
+      "2026-11-22T22:03:16.000Z"
+    ]
+  });
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
+  await cleanup();
+  assert.equal(result.publishedDate, publishedDate);
+  assert.equal(result.status, "completed");
 });
 
 test("returns unavailable when the time element is missing", async () => {
