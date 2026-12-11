@@ -123,24 +123,51 @@ function createHttpError(status, code, message) {
 
 async function openProfileReelsGrid(page, username) {
   const expectedPath = "/" + username + "/reels/";
+  const expectedPathWithoutSlash = expectedPath.slice(0, -1);
   const currentPath = new URL(page.url()).pathname;
-  if (currentPath.toLowerCase() === expectedPath.toLowerCase()) return;
+  if (
+    currentPath.toLowerCase() === expectedPath.toLowerCase() ||
+    currentPath.toLowerCase() === expectedPathWithoutSlash.toLowerCase()
+  ) return;
 
-  // Click the exact Reels tab for this profile, not the Posts grid.
-  const reelsTab = page.locator('a[href="' + expectedPath + '"], a[href^="' + expectedPath + '"]').first();
-  if (!(await reelsTab.count()) || !(await reelsTab.isVisible().catch(() => false))) {
-    throw createHttpError(
-      422,
-      "INSTAGRAM_REELS_TAB_NOT_FOUND",
-      "Instagram did not show the profile Reels tab. Please retry later."
-    );
+  // Instagram can render the Reels tab as a link, a tab, or omit the link
+  // from the initial DOM. Prefer clicking the exact profile tab when present.
+  const reelsTab = page.locator(
+    'a[href="' + expectedPath + '"], a[href="' + expectedPathWithoutSlash + '"], ' +
+    'a[href^="' + expectedPath + '"], [role="tab"][href="' + expectedPath + '"]'
+  ).first();
+
+  let openedByClick = false;
+  try {
+    await reelsTab.waitFor({ state: "visible", timeout: 8000 });
+    await reelsTab.click({ timeout: 10000 });
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+    const clickedPath = new URL(page.url()).pathname.toLowerCase();
+    openedByClick =
+      clickedPath === expectedPath.toLowerCase() ||
+      clickedPath === expectedPathWithoutSlash.toLowerCase();
+  } catch {
+    // Use the canonical Reels route below when Instagram does not expose
+    // a clickable tab in its current responsive/experiment-specific layout.
   }
 
-  await reelsTab.click({ timeout: 15000 });
-  await page.waitForTimeout(PAGE_SETTLE_MS);
+  if (!openedByClick) {
+    const reelsUrl = "https://www.instagram.com" + expectedPath;
+    console.info("[Published Date] Reels tab link unavailable; opening canonical profile Reels route", {
+      username
+    });
+    await page.goto(reelsUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: NAVIGATION_TIMEOUT_MS
+    });
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+  }
 
-  const reelsGridPath = new URL(page.url()).pathname;
-  if (!reelsGridPath.toLowerCase().startsWith(expectedPath.toLowerCase())) {
+  const reelsGridPath = new URL(page.url()).pathname.toLowerCase();
+  if (
+    reelsGridPath !== expectedPath.toLowerCase() &&
+    reelsGridPath !== expectedPathWithoutSlash.toLowerCase()
+  ) {
     throw createHttpError(
       422,
       "INSTAGRAM_REELS_GRID_NOT_OPENED",
@@ -148,7 +175,11 @@ async function openProfileReelsGrid(page, username) {
     );
   }
 
-  console.info("[Published Date] opened profile Reels grid", { username, path: reelsGridPath });
+  console.info("[Published Date] opened profile Reels grid", {
+    username,
+    path: new URL(page.url()).pathname,
+    method: openedByClick ? "tab_click" : "direct_route"
+  });
 }
 
 async function findTargetReelInProfileGrid(page, shortcode) {
