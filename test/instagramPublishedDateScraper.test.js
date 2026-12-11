@@ -7,19 +7,42 @@ const {
 
 function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0 };
+  let currentUrl = "https://www.instagram.com/test_creator/";
   const page = {
-    goto: async () => {
+    goto: async url => {
       if (navigationError) throw navigationError;
+      currentUrl = url;
       return { status: () => responseStatus };
     },
     waitForTimeout: async () => {},
-    url: () => finalUrl || "https://www.instagram.com/reel/AbCd123/",
+    url: () => finalUrl || currentUrl,
+    route: async () => {},
+    on: () => {},
+    close: async () => {},
+    mouse: { click: async () => {} },
     evaluate: async () => {
       calls.evaluated += 1;
       return rawDate ?? null;
-    }
+    },
+    locator: selector => ({
+      first() { return this; },
+      waitFor: async () => {
+        if (selector === "video" || selector.includes('a[href="/test_creator/reels/"]')) {
+          throw new Error("Element not available in this test fixture");
+        }
+      },
+      click: async () => {
+        if (selector.includes("/reel/AbCd123/")) {
+          currentUrl = "https://www.instagram.com/reel/AbCd123/";
+        }
+      },
+      evaluateAll: async () => rawDate ? [rawDate, rawDate] : [],
+      count: async () => selector.includes("/reel/AbCd123/") ? 1 : 0,
+      isVisible: async () => true
+    })
   };
   const browser = {
+    isConnected: () => true,
     newContext: async () => ({
       newPage: async () => page,
       close: async () => { calls.contextClosed += 1; }
