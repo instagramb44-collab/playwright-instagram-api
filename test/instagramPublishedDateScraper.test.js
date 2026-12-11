@@ -2,24 +2,48 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createInstagramPublishedDateScraper,
-  normalizePublishedDate
+  normalizePublishedDate,
+  closePublishedDateBrowserSession
 } = require("../services/instagramPublishedDateScraper");
 
 function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0 };
+  let currentUrl = "https://www.instagram.com/test_creator/";
   const page = {
-    goto: async () => {
+    goto: async url => {
       if (navigationError) throw navigationError;
+      currentUrl = url;
       return { status: () => responseStatus };
     },
     waitForTimeout: async () => {},
-    url: () => finalUrl || "https://www.instagram.com/reel/AbCd123/",
+    url: () => finalUrl || currentUrl,
+    route: async () => {},
+    on: () => {},
+    close: async () => {},
+    mouse: { click: async () => {} },
     evaluate: async () => {
       calls.evaluated += 1;
       return rawDate ?? null;
-    }
+    },
+    locator: selector => ({
+      first() { return this; },
+      waitFor: async () => {
+        if (selector === "video" || selector.includes('a[href="/test_creator/reels/"]')) {
+          throw new Error("Element not available in this test fixture");
+        }
+      },
+      click: async () => {
+        if (selector.includes("/reel/AbCd123/")) {
+          currentUrl = "https://www.instagram.com/reel/AbCd123/";
+        }
+      },
+      evaluateAll: async () => { calls.evaluated += 1; return rawDate ? [rawDate, rawDate] : []; },
+      count: async () => selector.includes("/reel/AbCd123/") ? 1 : 0,
+      isVisible: async () => true
+    })
   };
   const browser = {
+    isConnected: () => true,
     newContext: async () => ({
       newPage: async () => page,
       close: async () => { calls.contextClosed += 1; }
@@ -32,12 +56,13 @@ function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState =
     acquireBrowserSlot: () => () => { calls.released += 1; },
     now: () => now
   });
-  return { scraper, calls };
+  return { scraper, calls, cleanup: () => closePublishedDateBrowserSession() };
 }
 
 test("extracts and normalizes the actual time[datetime] value", async () => {
-  const { scraper, calls } = createHarness({ rawDate: "2026-12-07T10:30:00+00:00" });
-  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/");
+  const { scraper, calls, cleanup } = createHarness({ rawDate: "2026-12-07T10:30:00+00:00" });
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
+  await cleanup();
   assert.equal(result.publishedDate, "2026-12-07T10:30:00.000Z");
   assert.equal(result.status, "completed");
   assert.equal(result.ageHours, 13.5);
@@ -48,8 +73,9 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
 });
 
 test("returns unavailable when the time element is missing", async () => {
-  const { scraper } = createHarness({ rawDate: null });
-  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/");
+  const { scraper, cleanup } = createHarness({ rawDate: null });
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
+  await cleanup();
   assert.equal(result.status, "unavailable");
   assert.equal(result.publishedDate, null);
 });
@@ -61,20 +87,22 @@ test("rejects invalid and future dates", () => {
 });
 
 test("does not launch a browser when the user has no saved Instagram session", async () => {
-  const { scraper, calls } = createHarness({ storageState: null });
-  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+  const { scraper, calls, cleanup } = createHarness({ storageState: null });
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator"), {
     status: 409,
     code: "INSTAGRAM_NOT_CONNECTED"
   });
+  await cleanup();
   assert.equal(calls.launched, 0);
 });
 
 test("cleans up the browser and releases its slot after navigation timeout", async () => {
-  const { scraper, calls } = createHarness({ navigationError: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
-  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+  const { scraper, calls, cleanup } = createHarness({ navigationError: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator"), {
     status: 504,
     code: "INSTAGRAM_TIMEOUT"
   });
+  await cleanup();
   assert.equal(calls.contextClosed, 1);
   assert.equal(calls.browserClosed, 1);
   assert.equal(calls.released, 1);
@@ -92,7 +120,7 @@ test("does not close resources or release a slot when capacity is unavailable", 
       throw error;
     }
   });
-  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator"), {
     status: 429,
     code: "INSTAGRAM_BROWSER_CAPACITY"
   });
