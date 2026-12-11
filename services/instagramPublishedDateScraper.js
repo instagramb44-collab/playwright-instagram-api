@@ -121,6 +121,36 @@ function createHttpError(status, code, message) {
   return error;
 }
 
+async function openProfileReelsGrid(page, username) {
+  const expectedPath = "/" + username + "/reels/";
+  const currentPath = new URL(page.url()).pathname;
+  if (currentPath.toLowerCase() === expectedPath.toLowerCase()) return;
+
+  // Click the exact Reels tab for this profile, not the Posts grid.
+  const reelsTab = page.locator('a[href="' + expectedPath + '"], a[href^="' + expectedPath + '"]').first();
+  if (!(await reelsTab.count()) || !(await reelsTab.isVisible().catch(() => false))) {
+    throw createHttpError(
+      422,
+      "INSTAGRAM_REELS_TAB_NOT_FOUND",
+      "Instagram did not show the profile Reels tab. Please retry later."
+    );
+  }
+
+  await reelsTab.click({ timeout: 15000 });
+  await page.waitForTimeout(PAGE_SETTLE_MS);
+
+  const reelsGridPath = new URL(page.url()).pathname;
+  if (!reelsGridPath.toLowerCase().startsWith(expectedPath.toLowerCase())) {
+    throw createHttpError(
+      422,
+      "INSTAGRAM_REELS_GRID_NOT_OPENED",
+      "Instagram did not open this profile's Reels grid. Please retry later."
+    );
+  }
+
+  console.info("[Published Date] opened profile Reels grid", { username, path: reelsGridPath });
+}
+
 async function findTargetReelInProfileGrid(page, shortcode) {
   const targetLink = page.locator(
     `a[href="/reel/${shortcode}/"], a[href="/p/${shortcode}/"], a[href*="/reel/${shortcode}/"], a[href*="/p/${shortcode}/"]`
@@ -475,9 +505,11 @@ function createInstagramPublishedDateScraper({
         throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect your account and try again.");
       }
 
-      // Match the exact shortcode. If it is not in the initially rendered
-      // grid, progressively scroll so Instagram can lazy-load older grid items.
-      // Never open a nearby or recommended Reel.
+      // Explicitly click the profile's Reels tab before searching its grid.
+      await openProfileReelsGrid(page, normalizedUsername);
+
+      // Match the exact shortcode in the Reels grid, progressively scrolling
+      // to lazy-load older Reels. Never open a nearby or recommended Reel.
       const gridLookup = await findTargetReelInProfileGrid(page, targetShortcode);
       const targetReelLink = gridLookup.locator;
 
