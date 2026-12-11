@@ -431,7 +431,7 @@ function createInstagramPublishedDateScraper({
             const request = response.request();
             const responseHeaders = await response.allHeaders().catch(() => ({}));
             const contentType = String(responseHeaders["content-type"] || "").split(";")[0];
-            const relevantPath = /graphql|api\\/v1|reel|media/i.test(responseUrl.pathname);
+            const relevantPath = /graphql|api.v1|reel|media/i.test(responseUrl.pathname);
             const isJsonOrScript = /json|javascript/i.test(contentType);
             if ((!isJsonOrScript && !relevantPath) || instagramResponseSummaries.length >= 40) return;
 
