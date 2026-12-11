@@ -251,10 +251,16 @@ async function findTargetReelInProfileGrid(page, shortcode) {
 function parseInstagramTimestamp(value) {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  const milliseconds = numeric < 100000000000 ? numeric * 1000 : numeric;
-  const date = new Date(milliseconds);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  if (Number.isFinite(numeric) && numeric > 0) {
+    const milliseconds = numeric < 100000000000 ? numeric * 1000 : numeric;
+    const date = new Date(milliseconds);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+  if (typeof value === "string") {
+    const parsed = Date.parse(value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return new Date(parsed).toISOString();
+  }
+  return null;
 }
 
 function findExactReelPublishedTimestamp(payload, targetShortcode, depth = 0) {
@@ -423,12 +429,14 @@ function createInstagramPublishedDateScraper({
       let capturedTargetPublishedDate = null;
 
       page.on("response", response => {
+        if (instagramResponseTasks.length >= 100) return;
+        const responseUrl = new URL(response.url());
+        if (responseUrl.hostname !== "instagram.com" && responseUrl.hostname !== "www.instagram.com" && !responseUrl.hostname.endsWith(".instagram.com")) return;
+        const request = response.request();
+        if (!["document", "fetch", "xhr"].includes(request.resourceType())) return;
+
         const task = (async () => {
           try {
-            const responseUrl = new URL(response.url());
-            if (responseUrl.hostname !== "instagram.com" && responseUrl.hostname !== "www.instagram.com" && !responseUrl.hostname.endsWith(".instagram.com")) return;
-
-            const request = response.request();
             const responseHeaders = await response.allHeaders().catch(() => ({}));
             const contentType = String(responseHeaders["content-type"] || "").split(";")[0];
             const relevantPath = /graphql|api.v1|reel|media/i.test(responseUrl.pathname);
