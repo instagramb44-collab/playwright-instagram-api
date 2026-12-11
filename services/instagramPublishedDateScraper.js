@@ -248,6 +248,85 @@ async function findTargetReelInProfileGrid(page, shortcode) {
   return { locator: null, scrollAttempts };
 }
 
+function parseInstagramTimestamp(value) {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  const milliseconds = numeric < 100000000000 ? numeric * 1000 : numeric;
+  const date = new Date(milliseconds);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function findExactReelPublishedTimestamp(payload, targetShortcode, depth = 0) {
+  if (!payload || typeof payload !== "object" || depth > 16) return null;
+  if (Array.isArray(payload)) {
+    for (const item of payload.slice(0, 500)) {
+      const found = findExactReelPublishedTimestamp(item, targetShortcode, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  const shortcode = [payload.code, payload.shortcode, payload.short_code]
+    .find(value => typeof value === "string" && value === targetShortcode);
+  if (shortcode) {
+    const timestamp = parseInstagramTimestamp(
+      payload.taken_at ?? payload.taken_at_timestamp ??
+      payload.timestamp ?? payload.created_at
+    );
+    if (timestamp) return timestamp;
+  }
+
+  for (const child of Object.values(payload)) {
+    const found = findExactReelPublishedTimestamp(child, targetShortcode, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function parseInstagramJsonResponseText(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) return null;
+  let candidate = rawText.trim()
+    .replace(/^for\s*\(\s*;;\s*\)\s*;?/, "")
+    .replace(/^while\s*\(\s*1\s*\)\s*;?/, "")
+    .replace(/^\)\]\}',?\s*/, "")
+    .trim();
+
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    // Some script-labelled responses wrap a JSON object in an assignment.
+  }
+
+  const firstBrace = candidate.indexOf("{");
+  if (firstBrace < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = firstBrace; index < candidate.length; index += 1) {
+    const character = candidate[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') inString = true;
+    else if (character === "{") depth += 1;
+    else if (character === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          return JSON.parse(candidate.slice(firstBrace, index + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function normalizePublishedDate(rawDate, now = Date.now()) {
   if (typeof rawDate !== "string" || !rawDate.trim()) return null;
 
@@ -336,175 +415,104 @@ function createInstagramPublishedDateScraper({
         });
       }
 
-      // Capture only safe metadata about Instagram's data responses. Never read
-      // response bodies or log query strings, cookies, headers, or user content.
+      // Inspect bounded Instagram data responses for the requested Reel's
+      // own timestamp. Keep asynchronous response work tracked so extraction
+      // does not finish before Playwright has read the response bodies.
       const instagramResponseSummaries = [];
+      const instagramResponseTasks = [];
       let capturedTargetPublishedDate = null;
-      page.on("response", async response => {
-        try {
-          const responseUrl = new URL(response.url());
-          if (!/(^|\.)instagram\.com$/i.test(responseUrl.hostname)) return;
 
-          const request = response.request();
-          const resourceType = request.resourceType();
-          const responseHeaders = await response.allHeaders().catch(() => ({}));
-          const contentType = String(responseHeaders["content-type"] || "").split(";")[0];
-          const isDataResponse =
-            /json/i.test(contentType) ||
-            /graphql|api\/v1|reel|media/i.test(responseUrl.pathname);
+      page.on("response", response => {
+        const task = (async () => {
+          try {
+            const responseUrl = new URL(response.url());
+            if (!/(^|\\.)instagram\\.com$/i.test(responseUrl.hostname)) return;
 
-          if (!isDataResponse || instagramResponseSummaries.length >= 40) return;
+            const request = response.request();
+            const responseHeaders = await response.allHeaders().catch(() => ({}));
+            const contentType = String(responseHeaders["content-type"] || "").split(";")[0];
+            const relevantPath = /graphql|api\\/v1|reel|media/i.test(responseUrl.pathname);
+            const isJsonOrScript = /json|javascript/i.test(contentType);
+            if ((!isJsonOrScript && !relevantPath) || instagramResponseSummaries.length >= 40) return;
 
-          const summary = {
-            path: responseUrl.pathname.slice(0, 180),
-            status: response.status(),
-            method: request.method(),
-            resourceType,
-            contentType: contentType.slice(0, 80),
-            contentLength: responseHeaders["content-length"] || null
-          };
+            const summary = {
+              path: responseUrl.pathname.slice(0, 180),
+              status: response.status(),
+              method: request.method(),
+              resourceType: request.resourceType(),
+              contentType: contentType.slice(0, 80),
+              targetMediaTimestampMatched: false
+            };
 
-          // Record GraphQL operation names and variable names only; never log
-          // request variable values, query strings, or request bodies.
-          if (/graphql/i.test(responseUrl.pathname)) {
-            try {
-              const postData = request.postDataJSON();
-              if (postData && typeof postData === "object") {
-                if (typeof postData.operationName === "string") {
+            if (/graphql/i.test(responseUrl.pathname)) {
+              try {
+                const postData = request.postDataJSON();
+                if (typeof postData?.operationName === "string") {
                   summary.graphqlOperationName = postData.operationName.slice(0, 100);
                 }
-                if (postData.variables && typeof postData.variables === "object") {
-                  summary.graphqlVariableNames = Object.keys(postData.variables).slice(0, 30);
-                }
-              }
-            } catch {
-              // GET or non-JSON GraphQL requests have no JSON post body.
-            }
-          }
-
-          // For JSON responses, inspect only date/timestamp-named fields.
-          // Never log the response payload or unrelated user/account content.
-          if (/json/i.test(contentType)) {
-            try {
-              const payload = await response.json();
-              const candidates = [];
-              const visit = (value, depth = 0) => {
-                if (depth > 10 || candidates.length >= 30 || value == null) return;
-                if (Array.isArray(value)) {
-                  for (const item of value.slice(0, 100)) visit(item, depth + 1);
-                  return;
-                }
-                if (typeof value !== "object") return;
-                for (const [key, child] of Object.entries(value)) {
-                  if (/(taken_at|timestamp|created_at|publish|date_time|datetime)/i.test(key)) {
-                    if (["string", "number"].includes(typeof child)) {
-                      candidates.push({ key: key.slice(0, 80), value: String(child).slice(0, 100) });
-                    }
-                  }
-                  if (child && typeof child === "object") visit(child, depth + 1);
-                  if (candidates.length >= 30) break;
-                }
-              };
-              visit(payload);
-              summary.timestampCandidates = candidates;
-
-              // Accept a timestamp only when it belongs to the exact requested
-              // Reel object (its code/shortcode matches the URL), not a
-              // recommended Reel or unrelated timestamp elsewhere in GraphQL.
-              const findTargetMediaTimestamp = (value, depth = 0) => {
-                if (!value || typeof value !== "object" || depth > 12) return null;
-                if (Array.isArray(value)) {
-                  for (const item of value.slice(0, 200)) {
-                    const found = findTargetMediaTimestamp(item, depth + 1);
-                    if (found) return found;
-                  }
-                  return null;
-                }
-                const code = [value.code, value.shortcode, value.short_code]
-                  .find(candidate => typeof candidate === "string" && candidate === targetShortcode);
-                const takenAt = value.taken_at ?? value.taken_at_timestamp;
-                if (code && (typeof takenAt === "string" || typeof takenAt === "number")) {
-                  const numericTimestamp = Number(takenAt);
-                  if (Number.isFinite(numericTimestamp) && numericTimestamp > 0) {
-                    return numericTimestamp < 100000000000
-                      ? new Date(numericTimestamp * 1000).toISOString()
-                      : new Date(numericTimestamp).toISOString();
-                  }
-                }
-                for (const child of Object.values(value)) {
-                  const found = findTargetMediaTimestamp(child, depth + 1);
-                  if (found) return found;
-                }
-                return null;
-              };
-              const targetDate = findTargetMediaTimestamp(payload);
-              if (targetDate) {
-                capturedTargetPublishedDate = targetDate;
-                summary.targetMediaTimestampMatched = true;
-                summary.targetMediaPublishedDate = targetDate;
-              } else {
-                summary.targetMediaTimestampMatched = false;
-              }
-
-              // Classify GraphQL response shape without exposing messages,
-              // account data, Reel captions, IDs, or any response values.
-              if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-                summary.jsonTopLevelKeys = Object.keys(payload).slice(0, 40);
-                if (payload.data && typeof payload.data === "object") {
-                  summary.graphqlDataPresent = true;
-                  summary.graphqlDataTopLevelKeys = Object.keys(payload.data).slice(0, 40);
-                } else {
-                  summary.graphqlDataPresent = false;
-                }
-                if (Array.isArray(payload.errors)) {
-                  summary.graphqlErrorCount = payload.errors.length;
-                  summary.graphqlErrors = payload.errors.slice(0, 10).map(error => ({
-                    type: typeof error?.type === "string" ? error.type.slice(0, 80) : null,
-                    code: typeof error?.code === "string" || typeof error?.code === "number" ? String(error.code).slice(0, 80) : null,
-                    extensionCode: typeof error?.extensions?.code === "string" || typeof error?.extensions?.code === "number" ? String(error.extensions.code).slice(0, 80) : null,
-                    errorType: typeof error?.extensions?.error_type === "string" ? error.extensions.error_type.slice(0, 80) : null
-                  }));
-                } else {
-                  summary.graphqlErrorCount = 0;
-                }
-              }
-            } catch {
-              // Some JSON-labelled responses may not be readable JSON.
-            }
-          }
-
-          // Instagram sometimes labels GraphQL payloads as text/javascript.
-          // Inspect only bounded responses for date/timestamp fields; never log
-          // the response body or any unrelated Reel/account content.
-          if (/javascript/i.test(contentType) && /graphql|api[/]v1|reel|media/i.test(responseUrl.pathname)) {
-            const declaredLength = Number(responseHeaders["content-length"] || 0);
-            if (!declaredLength || declaredLength <= 1500000) {
-              try {
-                const scriptPayload = await response.text();
-                if (scriptPayload.length <= 1500000) {
-                  const candidates = [];
-                  const timestampFieldPattern = /["']?(taken_at_timestamp|taken_at|timestamp|created_at|published_time|publish_time|date_published|upload_date|datetime)["']?\s*:\s*(?:["']([^"']{1,100})["']|(\d{10,13}))/gi;
-                  let match;
-                  while ((match = timestampFieldPattern.exec(scriptPayload)) && candidates.length < 30) {
-                    candidates.push({ key: match[1].slice(0, 80), value: String(match[2] || match[3]).slice(0, 100) });
-                  }
-                  summary.timestampCandidates = candidates;
-                  summary.timestampScan = "text/javascript";
-                } else {
-                  summary.timestampScan = "skipped_over_1_5mb";
-                }
               } catch {
-                summary.timestampScan = "unreadable";
+                // Some GraphQL requests do not use a JSON POST body.
               }
-            } else {
-              summary.timestampScan = "skipped_over_1_5mb";
             }
-          }
 
-          instagramResponseSummaries.push(summary);
-        } catch {
-          // Diagnostics must never interrupt the primary Pub Run extraction.
-        }
+            if (isJsonOrScript && relevantPath) {
+              const declaredLength = Number(responseHeaders["content-length"] || 0);
+              if (!declaredLength || declaredLength <= 1500000) {
+                const responseText = await response.text();
+                if (responseText.length <= 1500000) {
+                  const payload = parseInstagramJsonResponseText(responseText);
+                  if (payload) {
+                    const targetDate = findExactReelPublishedTimestamp(payload, targetShortcode);
+                    if (targetDate) {
+                      capturedTargetPublishedDate = targetDate;
+                      summary.targetMediaTimestampMatched = true;
+                      summary.targetMediaPublishedDate = targetDate;
+                    }
+                    const timestampFieldNames = new Set();
+                    const inspectKeys = (value, depth = 0) => {
+                      if (!value || typeof value !== "object" || depth > 10 || timestampFieldNames.size >= 30) return;
+                      if (Array.isArray(value)) {
+                        for (const item of value.slice(0, 100)) inspectKeys(item, depth + 1);
+                        return;
+                      }
+                      for (const [key, child] of Object.entries(value)) {
+                        if (/(taken_at|timestamp|created_at|publish|date_time|datetime)/i.test(key)) {
+                          timestampFieldNames.add(key.slice(0, 80));
+                        }
+                        if (child && typeof child === "object") inspectKeys(child, depth + 1);
+                      }
+                    };
+                    inspectKeys(payload);
+                    summary.timestampFieldNames = [...timestampFieldNames];
+                    if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+                      summary.jsonTopLevelKeys = Object.keys(payload).slice(0, 30);
+                      summary.graphqlDataTopLevelKeys = payload.data && typeof payload.data === "object"
+                        ? Object.keys(payload.data).slice(0, 30)
+                        : [];
+                      summary.graphqlErrorCount = Array.isArray(payload.errors) ? payload.errors.length : 0;
+                    }
+                  } else {
+                    summary.payloadParse = "not_json_object";
+                  }
+                } else {
+                  summary.payloadParse = "skipped_over_1_5mb";
+                }
+              } else {
+                summary.payloadParse = "skipped_over_1_5mb";
+              }
+            }
+
+            instagramResponseSummaries.push(summary);
+          } catch (error) {
+            // Response diagnostics/fallback must never interrupt DOM extraction.
+            instagramResponseSummaries.push({
+              status: response.status(),
+              responseInspection: "failed",
+              errorName: error?.name || "UnknownError"
+            });
+          }
+        })();
+        instagramResponseTasks.push(task);
       });
 
       // Reproduce the successful local workflow automatically. Instagram
@@ -615,6 +623,13 @@ function createInstagramPublishedDateScraper({
       ) {
         domPublishedDate = normalizedCandidates[0];
       }
+
+      // Wait for all response listeners already started by the profile/Reel
+      // navigation and video interaction before selecting the fallback date.
+      await Promise.allSettled(instagramResponseTasks);
+      console.info("[Published Date] safe Instagram response shapes", JSON.stringify(
+        instagramResponseSummaries.slice(0, 40)
+      ));
 
       const rawPublishedDate = domPublishedDate || capturedTargetPublishedDate;
       const normalized = normalizePublishedDate(rawPublishedDate, now());
