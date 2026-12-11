@@ -8,6 +8,7 @@ on:
   pull_request:
     branches:
       - feature/supabase-instagram-sessions
+      - fix/pub-run-restore-pr19-date-fallback
 
 jobs:
   test:
@@ -18,7 +19,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Set up Node.js
-        uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
