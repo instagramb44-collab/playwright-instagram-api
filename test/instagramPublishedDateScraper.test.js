@@ -37,7 +37,7 @@ function createHarness({ rawDate, responseStatus = 200, finalUrl, storageState =
 
 test("extracts and normalizes the actual time[datetime] value", async () => {
   const { scraper, calls } = createHarness({ rawDate: "2026-12-07T10:30:00+00:00" });
-  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/");
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
   assert.equal(result.publishedDate, "2026-12-07T10:30:00.000Z");
   assert.equal(result.status, "completed");
   assert.equal(result.ageHours, 13.5);
@@ -49,7 +49,7 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
 
 test("returns unavailable when the time element is missing", async () => {
   const { scraper } = createHarness({ rawDate: null });
-  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/");
+  const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
   assert.equal(result.status, "unavailable");
   assert.equal(result.publishedDate, null);
 });
@@ -62,7 +62,7 @@ test("rejects invalid and future dates", () => {
 
 test("does not launch a browser when the user has no saved Instagram session", async () => {
   const { scraper, calls } = createHarness({ storageState: null });
-  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator"), {
     status: 409,
     code: "INSTAGRAM_NOT_CONNECTED"
   });
@@ -71,7 +71,7 @@ test("does not launch a browser when the user has no saved Instagram session", a
 
 test("cleans up the browser and releases its slot after navigation timeout", async () => {
   const { scraper, calls } = createHarness({ navigationError: Object.assign(new Error("timed out"), { name: "TimeoutError" }) });
-  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator"), {
     status: 504,
     code: "INSTAGRAM_TIMEOUT"
   });
@@ -92,7 +92,7 @@ test("does not close resources or release a slot when capacity is unavailable", 
       throw error;
     }
   });
-  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/"), {
+  await assert.rejects(() => scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator"), {
     status: 429,
     code: "INSTAGRAM_BROWSER_CAPACITY"
   });
