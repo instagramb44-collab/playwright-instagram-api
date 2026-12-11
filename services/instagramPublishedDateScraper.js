@@ -714,5 +714,8 @@ module.exports = {
   scrapeInstagramPublishedDate,
   createInstagramPublishedDateScraper,
   normalizePublishedDate,
-  closePublishedDateBrowserSession
+  closePublishedDateBrowserSession,
+  parseInstagramTimestamp,
+  findExactReelPublishedTimestamp,
+  parseInstagramJsonResponseText
 };
