@@ -426,10 +426,27 @@ function createInstagramPublishedDateScraper({
       // does not finish before Playwright has read the response bodies.
       const instagramResponseSummaries = [];
       const instagramResponseTasks = [];
+      const responseBodyReadWaiters = [];
+      let activeResponseBodyReads = 0;
       let capturedTargetPublishedDate = null;
 
+      // Limit response-body reads so a burst of Instagram API responses cannot
+      // create dozens of simultaneous body buffers on the memory-constrained worker.
+      const acquireResponseBodyReadSlot = async () => {
+        if (activeResponseBodyReads >= 3) {
+          await new Promise(resolve => responseBodyReadWaiters.push(resolve));
+        } else {
+          activeResponseBodyReads += 1;
+        }
+      };
+      const releaseResponseBodyReadSlot = () => {
+        const nextWaiter = responseBodyReadWaiters.shift();
+        if (nextWaiter) nextWaiter();
+        else activeResponseBodyReads -= 1;
+      };
+
       page.on("response", response => {
-        if (instagramResponseTasks.length >= 100) return;
+        if (instagramResponseTasks.length >= 40) return;
         const responseUrl = new URL(response.url());
         if (responseUrl.hostname !== "instagram.com" && responseUrl.hostname !== "www.instagram.com" && !responseUrl.hostname.endsWith(".instagram.com")) return;
         const request = response.request();
@@ -466,7 +483,13 @@ function createInstagramPublishedDateScraper({
             if (isJsonOrScript && relevantPath) {
               const declaredLength = Number(responseHeaders["content-length"] || 0);
               if (!declaredLength || declaredLength <= 1500000) {
-                const responseText = await response.text();
+                await acquireResponseBodyReadSlot();
+                let responseText;
+                try {
+                  responseText = await response.text();
+                } finally {
+                  releaseResponseBodyReadSlot();
+                }
                 if (responseText.length <= 1500000) {
                   const payload = parseInstagramJsonResponseText(responseText);
                   if (payload) {
