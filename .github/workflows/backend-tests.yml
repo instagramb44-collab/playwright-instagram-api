@@ -5,6 +5,7 @@ on:
     branches:
       - feature/reel-live-browser-streaming
       - fix/platform-auth-sessions-ownership
+      - fix/pub-run-exact-reel-timestamp-fallback
   pull_request:
     branches:
       - feature/supabase-instagram-sessions
