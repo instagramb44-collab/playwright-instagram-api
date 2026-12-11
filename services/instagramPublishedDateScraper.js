@@ -321,6 +321,21 @@ function createInstagramPublishedDateScraper({
       const context = session.context;
       page = await context.newPage();
 
+      // Keep the free Render instance within its 512 MiB memory limit.
+      // Instagram profile/Reels pages request large thumbnails and video files;
+      // Pub Run only needs the document, scripts, styles, and timestamp DOM.
+      // This was part of the earlier working scraper and does not change the
+      // exact Reel click or publication-date extraction logic.
+      if (typeof page.route === "function") {
+        await page.route("**/*", route => {
+          const resourceType = route.request().resourceType();
+          if (["image", "media", "font"].includes(resourceType)) {
+            return route.abort();
+          }
+          return route.continue();
+        });
+      }
+
       // Reproduce the successful local workflow automatically. Instagram
       // exposes the absolute publication date after opening the Reel from its
       // profile grid and opening the comments panel.
