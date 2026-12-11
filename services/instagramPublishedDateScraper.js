@@ -426,7 +426,7 @@ function createInstagramPublishedDateScraper({
         const task = (async () => {
           try {
             const responseUrl = new URL(response.url());
-            if (!/(^|\\.)instagram\\.com$/i.test(responseUrl.hostname)) return;
+            if (responseUrl.hostname !== "instagram.com" && responseUrl.hostname !== "www.instagram.com" && !responseUrl.hostname.endsWith(".instagram.com")) return;
 
             const request = response.request();
             const responseHeaders = await response.allHeaders().catch(() => ({}));
