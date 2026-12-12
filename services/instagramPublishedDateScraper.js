@@ -328,6 +328,18 @@ function parseInstagramTimestamp(value) {
   return null;
 }
 
+function findFirstNonCommentPublishedTimestamp(timeElements) {
+  if (!Array.isArray(timeElements)) return null;
+
+  for (const element of timeElements) {
+    if (!element || element.insideCommentLink) continue;
+    const timestamp = parseInstagramTimestamp(element.datetime);
+    if (timestamp) return timestamp;
+  }
+
+  return null;
+}
+
 function findExactReelPublishedTimestamp(payload, targetShortcode, depth = 0) {
   if (!payload || typeof payload !== "object" || depth > 16) return null;
   if (Array.isArray(payload)) {
@@ -714,46 +726,19 @@ function createInstagramPublishedDateScraper({
         });
       }
 
-      // The previously successful local script reads the first time[datetime]
-      // element after opening the exact Reel and clicking the video. Instagram
-      // may now render additional distinct comment timestamps after it, so do
-      // not reject the Reel's first timestamp merely because more time elements
-      // are present on the page.
+      // Match the proven local workflow: select the first valid timestamp
+      // outside a comment link. Instagram can render many comment timestamps,
+      // so neither the first generic <time> element nor a duplicate-pair count
+      // is a reliable way to identify the Reel publication date.
       await page.locator("time[datetime]").first()
         .waitFor({ state: "attached", timeout: DATE_SELECTOR_WAIT_MS }).catch(() => {});
-      const firstTimeDatetime = await page.locator("time").first()
-        .getAttribute("datetime")
-        .catch(() => null);
-      const parsedFirstTime = typeof firstTimeDatetime === "string"
-        ? Date.parse(firstTimeDatetime)
-        : NaN;
-      if (Number.isFinite(parsedFirstTime)) {
-        domPublishedDate = new Date(parsedFirstTime).toISOString();
-      }
-
-      // Retain the older duplicate-pair check only as a fallback when the
-      // first time element is absent or cannot be parsed.
-      if (!domPublishedDate) {
-        const nonCommentTimestamps = await page.locator("time[datetime]").evaluateAll(elements =>
-          elements
-            .filter(element => !element.closest('a[href*="/c/"]'))
-            .map(element => element.getAttribute("datetime"))
-            .filter(value => typeof value === "string" && value.trim())
-        );
-        const normalizedCandidates = nonCommentTimestamps
-          .map(value => {
-            const parsed = Date.parse(value);
-            return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-          })
-          .filter(Boolean);
-
-        if (
-          normalizedCandidates.length === 2 &&
-          normalizedCandidates[0] === normalizedCandidates[1]
-        ) {
-          domPublishedDate = normalizedCandidates[0];
-        }
-      }
+      const renderedTimeElements = await page.locator("time[datetime]").evaluateAll(elements =>
+        elements.map(element => ({
+          datetime: element.getAttribute("datetime"),
+          insideCommentLink: Boolean(element.closest('a[href*="/c/"]'))
+        }))
+      );
+      domPublishedDate = findFirstNonCommentPublishedTimestamp(renderedTimeElements);
 
       // The rendered Reel DOM is the primary source. Do not let unrelated
       // Instagram network responses delay a date that is already available.
@@ -855,5 +840,6 @@ module.exports = {
   parseInstagramJsonResponseText,
   waitForInstagramResponseTasks,
   isExactReelPath,
-  openExactReel
+  openExactReel,
+  findFirstNonCommentPublishedTimestamp
 };

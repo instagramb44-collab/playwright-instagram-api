@@ -6,10 +6,14 @@ const {
   closePublishedDateBrowserSession,
   waitForInstagramResponseTasks,
   isExactReelPath,
-  openExactReel
+  openExactReel,
+  findFirstNonCommentPublishedTimestamp
 } = require("../services/instagramPublishedDateScraper");
 
-function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate ? [rawDate, rawDate] : [], responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
+function createHarness({ rawDate, timeElements = rawDate ? [
+  { datetime: rawDate, insideCommentLink: false },
+  { datetime: rawDate, insideCommentLink: true }
+] : [], responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0, waits: [], navigationUrls: [] };
   let currentUrl = "https://www.instagram.com/test_creator/";
   const page = {
@@ -42,8 +46,8 @@ function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate 
           currentUrl = "https://www.instagram.com/reel/AbCd123/";
         }
       },
-      getAttribute: async name => selector === "time" && name === "datetime" ? firstTimeDate : null,
-      evaluateAll: async () => { calls.evaluated += 1; return timeValues; },
+      getAttribute: async () => null,
+      evaluateAll: async () => { calls.evaluated += 1; return timeElements; },
       count: async () => selector.includes("/reel/AbCd123/") ? 1 : 0,
       isVisible: async () => true
     })
@@ -98,7 +102,7 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
   assert.equal(result.publishedDate, "2026-12-07T10:30:00.000Z");
   assert.equal(result.status, "completed");
   assert.equal(result.ageHours, 13.5);
-  assert.equal(calls.evaluated, 0);
+  assert.equal(calls.evaluated, 1, "the scraper inspects rendered time[datetime] elements");
   assert.deepEqual(calls.navigationUrls, ["https://www.instagram.com/test_creator/reels/"]);
   assert.deepEqual(calls.waits, [], "the publication-date path should not use fixed page-settle sleeps");
   assert.equal(calls.contextClosed, 1);
@@ -106,21 +110,29 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
   assert.equal(calls.released, 1);
 });
 
-test("uses the first Reel timestamp when Instagram also renders distinct comment timestamps", async () => {
-  const publishedDate = "2026-11-22T22:16:25.000Z";
-  const { scraper, cleanup } = createHarness({
-    firstTimeDate: publishedDate,
-    timeValues: [
-      publishedDate,
-      "2026-11-22T22:16:57.000Z",
-      "2026-11-23T04:04:24.000Z",
-      "2026-11-22T22:03:16.000Z"
-    ]
-  });
+test("selects the first non-comment timestamp when Instagram renders many comment timestamps", async () => {
+  const publishedDate = "2026-03-07T03:51:28.000Z";
+  const timeElements = [
+    { datetime: publishedDate, insideCommentLink: false },
+    ...Array.from({ length: 15 }, (_, index) => ({
+      datetime: new Date(Date.parse(publishedDate) + (index + 1) * 60000).toISOString(),
+      insideCommentLink: true
+    })),
+    { datetime: publishedDate, insideCommentLink: false }
+  ];
+  const { scraper, cleanup } = createHarness({ timeElements });
   const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
   await cleanup();
   assert.equal(result.publishedDate, publishedDate);
   assert.equal(result.status, "completed");
+});
+
+test("ignores invalid timestamps and comment-linked timestamps", () => {
+  assert.equal(findFirstNonCommentPublishedTimestamp([
+    { datetime: "invalid", insideCommentLink: false },
+    { datetime: "2026-12-01T00:00:00.000Z", insideCommentLink: true },
+    { datetime: "2026-11-30T12:00:00.000Z", insideCommentLink: false }
+  ]), "2026-11-30T12:00:00.000Z");
 });
 
 test("returns unavailable when the time element is missing", async () => {
