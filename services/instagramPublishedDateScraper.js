@@ -239,17 +239,25 @@ async function openExactReel(page, targetReelLink, shortcode) {
 
   if (targetReelLink) {
     try {
-      // Do not let Playwright's implicit navigation wait consume the click timeout.
-      await targetReelLink.click({ timeout: 15000, noWaitAfter: true });
-      await page.waitForFunction(
-        value => {
-          const path = location.pathname.toLowerCase().replace(/\/?$/, "/");
-          return path === `/reel/${value.toLowerCase()}/` ||
-            path === `/reels/${value.toLowerCase()}/`;
-        },
-        shortcode,
-        { timeout: REEL_ROUTE_TIMEOUT_MS }
-      );
+      // Instagram uses client-side routing for Reel cards. Start observing the
+      // exact shortcode route at the same time as the click; waiting for the
+      // click to finish first can consume its full timeout before route detection
+      // even begins. Keep both waits bounded and retain the direct-URL fallback.
+      await Promise.all([
+        targetReelLink.click({
+          timeout: REEL_ROUTE_TIMEOUT_MS,
+          noWaitAfter: true
+        }),
+        page.waitForFunction(
+          value => {
+            const path = location.pathname.toLowerCase().replace(/\/?$/, "/");
+            return path === `/reel/${value.toLowerCase()}/` ||
+              path === `/reels/${value.toLowerCase()}/`;
+          },
+          shortcode,
+          { timeout: REEL_ROUTE_TIMEOUT_MS }
+        )
+      ]);
 
       const currentUrl = new URL(page.url());
       if (
