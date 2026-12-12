@@ -3,7 +3,6 @@ const { loadStorageState } = require("./instagramConnectionStore");
 const { acquireBrowserSlot } = require("./browserCapacity");
 
 const NAVIGATION_TIMEOUT_MS = 60000;
-const GRID_READY_TIMEOUT_MS = 10000;
 const REEL_ROUTE_TIMEOUT_MS = 8000;
 const VIDEO_READY_TIMEOUT_MS = 2500;
 const DATE_SELECTOR_WAIT_MS = 2500;
