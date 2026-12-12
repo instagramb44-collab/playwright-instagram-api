@@ -95,6 +95,37 @@ test("opens the exact Reel URL when the profile grid does not expose the shortco
   assert.equal(isExactReelPath(new URL(currentUrl).pathname, "Dg0SVDttTc8"), true);
 });
 
+test("detects client-side Reel routing concurrently with the profile-grid click", async () => {
+  let currentUrl = "https://www.instagram.com/creator/reels/";
+  const calls = [];
+  const page = {
+    url: () => currentUrl,
+    waitForFunction: async (_predicate, shortcode, options) => {
+      calls.push(["waitForFunction", shortcode, options.timeout]);
+      currentUrl = `https://www.instagram.com/reel/${shortcode}/`;
+    },
+    goto: async url => {
+      calls.push(["goto", url]);
+      currentUrl = url;
+      return { status: () => 200 };
+    }
+  };
+  const targetReelLink = {
+    click: async options => {
+      calls.push(["click", options.timeout, options.noWaitAfter]);
+    }
+  };
+
+  const method = await openExactReel(page, targetReelLink, "Dg0SVDttTc8");
+
+  assert.equal(method, "profile_grid");
+  assert.deepEqual(calls, [
+    ["click", 8000, true],
+    ["waitForFunction", "Dg0SVDttTc8", 8000]
+  ]);
+  assert.equal(isExactReelPath(new URL(currentUrl).pathname, "Dg0SVDttTc8"), true);
+});
+
 test("extracts and normalizes the actual time[datetime] value", async () => {
   const { scraper, calls, cleanup } = createHarness({ rawDate: "2026-12-07T10:30:00+00:00" });
   const result = await scraper("user-1", "https://www.instagram.com/reel/AbCd123/", "test_creator");
