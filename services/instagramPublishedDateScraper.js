@@ -3,11 +3,10 @@ const { loadStorageState } = require("./instagramConnectionStore");
 const { acquireBrowserSlot } = require("./browserCapacity");
 
 const NAVIGATION_TIMEOUT_MS = 60000;
-const REEL_ROUTE_TIMEOUT_MS = 8000;
-const VIDEO_READY_TIMEOUT_MS = 2500;
-const DATE_SELECTOR_WAIT_MS = 2500;
+const PAGE_SETTLE_MS = 5000;
+const DATE_SELECTOR_WAIT_MS = 12000;
 const PROFILE_GRID_MAX_SCROLLS = 12;
-const PROFILE_GRID_SCROLL_DELAY_MS = 600;
+const PROFILE_GRID_SCROLL_DELAY_MS = 900;
 
 const BROWSER_SESSION_IDLE_MS = 30000;
 let activeBrowserSession = null;
@@ -131,14 +130,38 @@ async function openProfileReelsGrid(page, username) {
     currentPath.toLowerCase() === expectedPathWithoutSlash.toLowerCase()
   ) return;
 
-  // Pub Run only needs the Reels grid. Open its canonical route directly
-  // instead of spending up to 8 seconds searching for an optional tab link.
-  const reelsUrl = "https://www.instagram.com" + expectedPath;
-  console.info("[Published Date] opening canonical profile Reels route", { username });
-  await page.goto(reelsUrl, {
-    waitUntil: "domcontentloaded",
-    timeout: NAVIGATION_TIMEOUT_MS
-  });
+  // Instagram can render the Reels tab as a link, a tab, or omit the link
+  // from the initial DOM. Prefer clicking the exact profile tab when present.
+  const reelsTab = page.locator(
+    'a[href="' + expectedPath + '"], a[href="' + expectedPathWithoutSlash + '"], ' +
+    'a[href^="' + expectedPath + '"], [role="tab"][href="' + expectedPath + '"]'
+  ).first();
+
+  let openedByClick = false;
+  try {
+    await reelsTab.waitFor({ state: "visible", timeout: 8000 });
+    await reelsTab.click({ timeout: 10000 });
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+    const clickedPath = new URL(page.url()).pathname.toLowerCase();
+    openedByClick =
+      clickedPath === expectedPath.toLowerCase() ||
+      clickedPath === expectedPathWithoutSlash.toLowerCase();
+  } catch {
+    // Use the canonical Reels route below when Instagram does not expose
+    // a clickable tab in its current responsive/experiment-specific layout.
+  }
+
+  if (!openedByClick) {
+    const reelsUrl = "https://www.instagram.com" + expectedPath;
+    console.info("[Published Date] Reels tab link unavailable; opening canonical profile Reels route", {
+      username
+    });
+    await page.goto(reelsUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: NAVIGATION_TIMEOUT_MS
+    });
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+  }
 
   const reelsGridPath = new URL(page.url()).pathname.toLowerCase();
   if (
@@ -155,7 +178,7 @@ async function openProfileReelsGrid(page, username) {
   console.info("[Published Date] opened profile Reels grid", {
     username,
     path: new URL(page.url()).pathname,
-    method: "direct_route"
+    method: openedByClick ? "tab_click" : "direct_route"
   });
 }
 
@@ -166,7 +189,7 @@ async function findTargetReelInProfileGrid(page, shortcode) {
 
   // First check the initially rendered grid without scrolling.
   try {
-    await targetLink.waitFor({ state: "visible", timeout: 2500 });
+    await targetLink.waitFor({ state: "visible", timeout: 5000 });
     return { locator: targetLink, scrollAttempts: 0 };
   } catch {
     // The requested Reel may be further down in Instagram's lazy-loaded grid.
@@ -215,9 +238,7 @@ async function findTargetReelInProfileGrid(page, shortcode) {
     }
 
     // Stop when Instagram has reached the end and two further checks load nothing.
-    // Instagram can report the bottom before lazy-loaded grid items arrive.
-    // Require four unchanged bottom checks before declaring the exact Reel absent.
-    if (unchangedBottomPasses >= 4) break;
+    if (unchangedBottomPasses >= 2) break;
   }
 
   if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
@@ -225,100 +246,6 @@ async function findTargetReelInProfileGrid(page, shortcode) {
   }
 
   return { locator: null, scrollAttempts };
-}
-
-function isExactReelPath(pathname, shortcode) {
-  const path = String(pathname || "").toLowerCase();
-  const expectedShortcode = String(shortcode || "").toLowerCase();
-  const match = path.match(/^\/(?:reel|reels)\/([^/]+)\/?$/);
-  return Boolean(match && expectedShortcode && match[1] === expectedShortcode);
-}
-
-async function openExactReel(page, targetReelLink, shortcode) {
-  const startedAt = Date.now();
-
-  if (targetReelLink) {
-    try {
-      // Instagram uses client-side routing for Reel cards. Start observing the
-      // exact shortcode route at the same time as the click; waiting for the
-      // click to finish first can consume its full timeout before route detection
-      // even begins. Keep both waits bounded and retain the direct-URL fallback.
-      await Promise.all([
-        targetReelLink.click({
-          timeout: REEL_ROUTE_TIMEOUT_MS,
-          noWaitAfter: true
-        }),
-        page.waitForFunction(
-          value => {
-            const path = location.pathname.toLowerCase().replace(/\/?$/, "/");
-            return path === `/reel/${value.toLowerCase()}/` ||
-              path === `/reels/${value.toLowerCase()}/`;
-          },
-          shortcode,
-          { timeout: REEL_ROUTE_TIMEOUT_MS }
-        )
-      ]);
-
-      const currentUrl = new URL(page.url());
-      if (
-        ["instagram.com", "www.instagram.com"].includes(currentUrl.hostname) &&
-        isExactReelPath(currentUrl.pathname, shortcode)
-      ) {
-        console.info("[Published Date] exact Reel opened", {
-          targetShortcode: shortcode,
-          method: "profile_grid",
-          elapsedMs: Date.now() - startedAt
-        });
-        return "profile_grid";
-      }
-    } catch (error) {
-      console.warn("[Published Date] profile-grid click did not open exact Reel; trying direct shortcode URL", {
-        targetShortcode: shortcode,
-        errorName: error?.name || "UnknownError"
-      });
-    }
-  } else {
-    console.warn("[Published Date] exact Reel absent from loaded grid; trying direct shortcode URL", {
-      targetShortcode: shortcode
-    });
-  }
-
-  // The fallback still targets the exact shortcode from the submitted Reel URL.
-  // It never substitutes a neighboring grid item or a recommended Reel.
-  const directUrl = `https://www.instagram.com/reel/${encodeURIComponent(shortcode)}/`;
-  const response = await page.goto(directUrl, {
-    waitUntil: "domcontentloaded",
-    timeout: 20000
-  });
-  const status = response?.status?.();
-  if (status === 429) {
-    throw createHttpError(429, "INSTAGRAM_RATE_LIMITED", "Instagram is temporarily rate-limiting this request. Please try again later.");
-  }
-  if (status === 404) {
-    throw createHttpError(404, "INSTAGRAM_REEL_NOT_FOUND", "This Instagram Reel could not be found.");
-  }
-  if (status && status >= 500) {
-    throw createHttpError(503, "INSTAGRAM_UNAVAILABLE", "Instagram is temporarily unavailable. Please try again later.");
-  }
-
-  const finalUrl = new URL(page.url());
-  if (
-    !["instagram.com", "www.instagram.com"].includes(finalUrl.hostname) ||
-    !isExactReelPath(finalUrl.pathname, shortcode)
-  ) {
-    throw createHttpError(
-      422,
-      "INSTAGRAM_REEL_NOT_AVAILABLE",
-      "Instagram could not open this exact Reel. It may be unavailable or restricted."
-    );
-  }
-
-  console.info("[Published Date] exact Reel opened", {
-    targetShortcode: shortcode,
-    method: "direct_shortcode_url",
-    elapsedMs: Date.now() - startedAt
-  });
-  return "direct_shortcode_url";
 }
 
 function parseInstagramTimestamp(value) {
@@ -333,18 +260,6 @@ function parseInstagramTimestamp(value) {
     const parsed = Date.parse(value.trim());
     if (Number.isFinite(parsed) && parsed > 0) return new Date(parsed).toISOString();
   }
-  return null;
-}
-
-function findFirstNonCommentPublishedTimestamp(timeElements) {
-  if (!Array.isArray(timeElements)) return null;
-
-  for (const element of timeElements) {
-    if (!element || element.insideCommentLink) continue;
-    const timestamp = parseInstagramTimestamp(element.datetime);
-    if (timestamp) return timestamp;
-  }
-
   return null;
 }
 
@@ -416,22 +331,6 @@ function parseInstagramJsonResponseText(rawText) {
     }
   }
   return null;
-}
-
-async function waitForInstagramResponseTasks(tasks, timeoutMs = 2000) {
-  if (!Array.isArray(tasks) || tasks.length === 0) return "completed";
-
-  let timeout;
-  try {
-    return await Promise.race([
-      Promise.allSettled(tasks).then(() => "completed"),
-      new Promise(resolve => {
-        timeout = setTimeout(() => resolve("timeout"), timeoutMs);
-      })
-    ]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
 }
 
 function normalizePublishedDate(rawDate, now = Date.now()) {
@@ -547,9 +446,7 @@ function createInstagramPublishedDateScraper({
       };
 
       page.on("response", response => {
-        // Once the exact Reel timestamp is captured, ignore later Instagram
-        // responses; they cannot improve this result and only add work.
-        if (capturedTargetPublishedDate || instagramResponseTasks.length >= 40) return;
+        if (instagramResponseTasks.length >= 40) return;
         const responseUrl = new URL(response.url());
         if (responseUrl.hostname !== "instagram.com" && responseUrl.hostname !== "www.instagram.com" && !responseUrl.hostname.endsWith(".instagram.com")) return;
         const request = response.request();
@@ -652,15 +549,10 @@ function createInstagramPublishedDateScraper({
       // Reproduce the successful local workflow automatically. Instagram
       // exposes the absolute publication date after opening the Reel from its
       // profile grid and opening the comments panel.
-      const scrapeStartedAt = Date.now();
-      const reelsUrl = `https://www.instagram.com/${normalizedUsername}/reels/`;
-      const response = await page.goto(reelsUrl, {
+      const profileUrl = `https://www.instagram.com/${normalizedUsername}/`;
+      const response = await page.goto(profileUrl, {
         waitUntil: "domcontentloaded",
         timeout: NAVIGATION_TIMEOUT_MS
-      });
-      console.info("[Published Date] Reels grid navigation completed", {
-        username: normalizedUsername,
-        elapsedMs: Date.now() - scrapeStartedAt
       });
 
       const responseStatus = response?.status?.();
@@ -674,6 +566,7 @@ function createInstagramPublishedDateScraper({
         throw createHttpError(503, "INSTAGRAM_UNAVAILABLE", "Instagram is temporarily unavailable. Please try again later.");
       }
 
+      await page.waitForTimeout(PAGE_SETTLE_MS);
 
       const profileCurrentUrl = new URL(page.url());
       if (!["instagram.com", "www.instagram.com"].includes(profileCurrentUrl.hostname)) {
@@ -692,23 +585,28 @@ function createInstagramPublishedDateScraper({
       const gridLookup = await findTargetReelInProfileGrid(page, targetShortcode);
       const targetReelLink = gridLookup.locator;
 
-      if (targetReelLink) {
-        console.info("[Published Date] exact Reel found in profile grid", {
-          targetShortcode,
-          scrollAttempts: gridLookup.scrollAttempts
-        });
-      } else {
+      if (!targetReelLink) {
         console.warn("[Published Date] exact Reel not found after profile grid scan", {
           targetShortcode,
           scrollAttempts: gridLookup.scrollAttempts
         });
+        throw createHttpError(
+          422,
+          "INSTAGRAM_REEL_NOT_IN_PROFILE_GRID",
+          "Instagram did not show this Reel after checking the loaded profile grid. Please retry later."
+        );
       }
 
-      await openExactReel(page, targetReelLink, targetShortcode);
+      console.info("[Published Date] exact Reel found in profile grid", {
+        targetShortcode,
+        scrollAttempts: gridLookup.scrollAttempts
+      });
+
+      await targetReelLink.click({ timeout: 15000 });
+      await page.waitForTimeout(PAGE_SETTLE_MS);
 
       const reelCurrentUrl = new URL(page.url());
-      if (!["instagram.com", "www.instagram.com"].includes(reelCurrentUrl.hostname) ||
-          !isExactReelPath(reelCurrentUrl.pathname, targetShortcode)) {
+      if (!["instagram.com", "www.instagram.com"].includes(reelCurrentUrl.hostname)) {
         throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the Reel to an unexpected page.");
       }
 
@@ -719,14 +617,14 @@ function createInstagramPublishedDateScraper({
       let domPublishedDate = null;
       try {
         const video = page.locator("video").first();
-        await video.waitFor({ state: "visible", timeout: VIDEO_READY_TIMEOUT_MS });
+        await video.waitFor({ state: "visible", timeout: DATE_SELECTOR_WAIT_MS });
         const videoBox = await video.boundingBox();
         if (videoBox) {
           await page.mouse.click(
             videoBox.x + videoBox.width / 2,
             videoBox.y + videoBox.height / 2
           );
-          await page.locator("time[datetime]").first().waitFor({ state: "attached", timeout: DATE_SELECTOR_WAIT_MS }).catch(() => {});
+          await page.waitForTimeout(4000);
         }
       } catch {
         console.warn("[Published Date] Reel video click unavailable; checking rendered timestamps and verified metadata", {
@@ -734,33 +632,51 @@ function createInstagramPublishedDateScraper({
         });
       }
 
-      // Match the proven local workflow: select the first valid timestamp
-      // outside a comment link. Instagram can render many comment timestamps,
-      // so neither the first generic <time> element nor a duplicate-pair count
-      // is a reliable way to identify the Reel publication date.
-      await page.locator("time[datetime]").first()
-        .waitFor({ state: "attached", timeout: DATE_SELECTOR_WAIT_MS }).catch(() => {});
-      const renderedTimeElements = await page.locator("time[datetime]").evaluateAll(elements =>
-        elements.map(element => ({
-          datetime: element.getAttribute("datetime"),
-          insideCommentLink: Boolean(element.closest('a[href*="/c/"]'))
-        }))
-      );
-      domPublishedDate = findFirstNonCommentPublishedTimestamp(renderedTimeElements);
-
-      // The rendered Reel DOM is the primary source. Do not let unrelated
-      // Instagram network responses delay a date that is already available.
-      // If the DOM did not expose it, give the exact-Reel response fallback a
-      // short bounded window instead of waiting for every background request.
-      let responseWaitStatus = "skipped_dom_date_found";
-      if (!domPublishedDate && !capturedTargetPublishedDate) {
-        responseWaitStatus = await waitForInstagramResponseTasks(instagramResponseTasks, 2000);
+      // The previously successful local script reads the first time[datetime]
+      // element after opening the exact Reel and clicking the video. Instagram
+      // may now render additional distinct comment timestamps after it, so do
+      // not reject the Reel's first timestamp merely because more time elements
+      // are present on the page.
+      const firstTimeDatetime = await page.locator("time").first()
+        .getAttribute("datetime")
+        .catch(() => null);
+      const parsedFirstTime = typeof firstTimeDatetime === "string"
+        ? Date.parse(firstTimeDatetime)
+        : NaN;
+      if (Number.isFinite(parsedFirstTime)) {
+        domPublishedDate = new Date(parsedFirstTime).toISOString();
       }
-      console.info("[Published Date] response inspection finished", {
-        responseWaitStatus,
-        inspectedResponseCount: instagramResponseSummaries.length,
-        exactReelTimestampFound: Boolean(capturedTargetPublishedDate)
-      });
+
+      // Retain the older duplicate-pair check only as a fallback when the
+      // first time element is absent or cannot be parsed.
+      if (!domPublishedDate) {
+        const nonCommentTimestamps = await page.locator("time[datetime]").evaluateAll(elements =>
+          elements
+            .filter(element => !element.closest('a[href*="/c/"]'))
+            .map(element => element.getAttribute("datetime"))
+            .filter(value => typeof value === "string" && value.trim())
+        );
+        const normalizedCandidates = nonCommentTimestamps
+          .map(value => {
+            const parsed = Date.parse(value);
+            return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+          })
+          .filter(Boolean);
+
+        if (
+          normalizedCandidates.length === 2 &&
+          normalizedCandidates[0] === normalizedCandidates[1]
+        ) {
+          domPublishedDate = normalizedCandidates[0];
+        }
+      }
+
+      // Wait for all response listeners already started by the profile/Reel
+      // navigation and video interaction before selecting the fallback date.
+      await Promise.allSettled(instagramResponseTasks);
+      console.info("[Published Date] safe Instagram response shapes", JSON.stringify(
+        instagramResponseSummaries.slice(0, 40)
+      ));
 
       const rawPublishedDate = domPublishedDate || capturedTargetPublishedDate;
       const normalized = normalizePublishedDate(rawPublishedDate, now());
@@ -804,11 +720,6 @@ function createInstagramPublishedDateScraper({
         };
       }
 
-      console.info("[Published Date] extraction completed", {
-        targetShortcode,
-        elapsedMs: Date.now() - scrapeStartedAt,
-        dateSource: domPublishedDate ? "dom" : "instagram_response"
-      });
       return {
         reelUrl,
         publishedDate: normalized.publishedDate,
@@ -845,9 +756,5 @@ module.exports = {
   closePublishedDateBrowserSession,
   parseInstagramTimestamp,
   findExactReelPublishedTimestamp,
-  parseInstagramJsonResponseText,
-  waitForInstagramResponseTasks,
-  isExactReelPath,
-  openExactReel,
-  findFirstNonCommentPublishedTimestamp
+  parseInstagramJsonResponseText
 };
