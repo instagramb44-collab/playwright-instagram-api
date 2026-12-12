@@ -333,6 +333,22 @@ function parseInstagramJsonResponseText(rawText) {
   return null;
 }
 
+async function waitForInstagramResponseTasks(tasks, timeoutMs = 2000) {
+  if (!Array.isArray(tasks) || tasks.length === 0) return "completed";
+
+  let timeout;
+  try {
+    return await Promise.race([
+      Promise.allSettled(tasks).then(() => "completed"),
+      new Promise(resolve => {
+        timeout = setTimeout(() => resolve("timeout"), timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
 function normalizePublishedDate(rawDate, now = Date.now()) {
   if (typeof rawDate !== "string" || !rawDate.trim()) return null;
 
@@ -446,7 +462,9 @@ function createInstagramPublishedDateScraper({
       };
 
       page.on("response", response => {
-        if (instagramResponseTasks.length >= 40) return;
+        // Once the exact Reel timestamp is captured, ignore later Instagram
+        // responses; they cannot improve this result and only add work.
+        if (capturedTargetPublishedDate || instagramResponseTasks.length >= 40) return;
         const responseUrl = new URL(response.url());
         if (responseUrl.hostname !== "instagram.com" && responseUrl.hostname !== "www.instagram.com" && !responseUrl.hostname.endsWith(".instagram.com")) return;
         const request = response.request();
@@ -671,12 +689,19 @@ function createInstagramPublishedDateScraper({
         }
       }
 
-      // Wait for all response listeners already started by the profile/Reel
-      // navigation and video interaction before selecting the fallback date.
-      await Promise.allSettled(instagramResponseTasks);
-      console.info("[Published Date] safe Instagram response shapes", JSON.stringify(
-        instagramResponseSummaries.slice(0, 40)
-      ));
+      // The rendered Reel DOM is the primary source. Do not let unrelated
+      // Instagram network responses delay a date that is already available.
+      // If the DOM did not expose it, give the exact-Reel response fallback a
+      // short bounded window instead of waiting for every background request.
+      let responseWaitStatus = "skipped_dom_date_found";
+      if (!domPublishedDate && !capturedTargetPublishedDate) {
+        responseWaitStatus = await waitForInstagramResponseTasks(instagramResponseTasks, 2000);
+      }
+      console.info("[Published Date] response inspection finished", {
+        responseWaitStatus,
+        inspectedResponseCount: instagramResponseSummaries.length,
+        exactReelTimestampFound: Boolean(capturedTargetPublishedDate)
+      });
 
       const rawPublishedDate = domPublishedDate || capturedTargetPublishedDate;
       const normalized = normalizePublishedDate(rawPublishedDate, now());
@@ -756,5 +781,6 @@ module.exports = {
   closePublishedDateBrowserSession,
   parseInstagramTimestamp,
   findExactReelPublishedTimestamp,
-  parseInstagramJsonResponseText
+  parseInstagramJsonResponseText,
+  waitForInstagramResponseTasks
 };
