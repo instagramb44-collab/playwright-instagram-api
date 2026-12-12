@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const {
   createInstagramPublishedDateScraper,
   normalizePublishedDate,
-  closePublishedDateBrowserSession
+  closePublishedDateBrowserSession,
+  waitForInstagramResponseTasks
 } = require("../services/instagramPublishedDateScraper");
 
 function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate ? [rawDate, rawDate] : [], responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
@@ -143,4 +144,17 @@ test("does not close resources or release a slot when capacity is unavailable", 
     code: "INSTAGRAM_BROWSER_CAPACITY"
   });
   assert.equal(calls.launched, 0);
+});
+
+
+test("does not wait for unrelated Instagram responses beyond the bounded fallback window", async () => {
+  const startedAt = Date.now();
+  const result = await waitForInstagramResponseTasks([new Promise(() => {})], 25);
+  assert.equal(result, "timeout");
+  assert.ok(Date.now() - startedAt < 500, "response wait should remain bounded");
+});
+
+test("finishes response inspection immediately when tracked responses settle", async () => {
+  const result = await waitForInstagramResponseTasks([Promise.resolve(), Promise.resolve()], 1000);
+  assert.equal(result, "completed");
 });
