@@ -243,7 +243,7 @@ async function openExactReel(page, targetReelLink, shortcode) {
       await targetReelLink.click({ timeout: 15000, noWaitAfter: true });
       await page.waitForFunction(
         value => {
-          const path = location.pathname.toLowerCase().replace(/\\/?$/, "/");
+          const path = location.pathname.toLowerCase().replace(/\/?$/, "/");
           return path === `/reel/${value.toLowerCase()}/` ||
             path === `/reels/${value.toLowerCase()}/`;
         },
@@ -684,7 +684,7 @@ function createInstagramPublishedDateScraper({
         });
       }
 
-      const reelOpenMethod = await openExactReel(page, targetReelLink, targetShortcode);
+      await openExactReel(page, targetReelLink, targetShortcode);
 
       const reelCurrentUrl = new URL(page.url());
       if (!["instagram.com", "www.instagram.com"].includes(reelCurrentUrl.hostname) ||
