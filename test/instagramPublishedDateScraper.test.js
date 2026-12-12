@@ -8,15 +8,17 @@ const {
 } = require("../services/instagramPublishedDateScraper");
 
 function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate ? [rawDate, rawDate] : [], responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
-  const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0 };
+  const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, evaluated: 0, waits: [], navigationUrls: [] };
   let currentUrl = "https://www.instagram.com/test_creator/";
   const page = {
     goto: async url => {
+      calls.navigationUrls.push(url);
       if (navigationError) throw navigationError;
       currentUrl = url;
       return { status: () => responseStatus };
     },
-    waitForTimeout: async () => {},
+    waitForTimeout: async ms => { calls.waits.push(ms); },
+    waitForFunction: async () => {},
     url: () => finalUrl || currentUrl,
     route: async () => {},
     on: () => {},
@@ -29,7 +31,7 @@ function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate 
     locator: selector => ({
       first() { return this; },
       waitFor: async () => {
-        if (selector === "video" || selector.includes('a[href="/test_creator/reels/"]')) {
+        if (selector === "video") {
           throw new Error("Element not available in this test fixture");
         }
       },
@@ -69,6 +71,8 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
   assert.equal(result.status, "completed");
   assert.equal(result.ageHours, 13.5);
   assert.equal(calls.evaluated, 0);
+  assert.deepEqual(calls.navigationUrls, ["https://www.instagram.com/test_creator/reels/"]);
+  assert.deepEqual(calls.waits, [], "the publication-date path should not use fixed page-settle sleeps");
   assert.equal(calls.contextClosed, 1);
   assert.equal(calls.browserClosed, 1);
   assert.equal(calls.released, 1);
