@@ -102,7 +102,7 @@ test("extracts and normalizes the actual time[datetime] value", async () => {
   assert.equal(result.publishedDate, "2026-12-07T10:30:00.000Z");
   assert.equal(result.status, "completed");
   assert.equal(result.ageHours, 13.5);
-  assert.equal(calls.evaluated, 0);
+  assert.equal(calls.evaluated, 1, "the scraper inspects rendered time[datetime] elements");
   assert.deepEqual(calls.navigationUrls, ["https://www.instagram.com/test_creator/reels/"]);
   assert.deepEqual(calls.waits, [], "the publication-date path should not use fixed page-settle sleeps");
   assert.equal(calls.contextClosed, 1);
