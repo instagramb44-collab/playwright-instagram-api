@@ -215,7 +215,9 @@ async function findTargetReelInProfileGrid(page, shortcode) {
     }
 
     // Stop when Instagram has reached the end and two further checks load nothing.
-    if (unchangedBottomPasses >= 2) break;
+    // Instagram can report the bottom before lazy-loaded grid items arrive.
+    // Require four unchanged bottom checks before declaring the exact Reel absent.
+    if (unchangedBottomPasses >= 4) break;
   }
 
   if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
@@ -223,6 +225,92 @@ async function findTargetReelInProfileGrid(page, shortcode) {
   }
 
   return { locator: null, scrollAttempts };
+}
+
+function isExactReelPath(pathname, shortcode) {
+  const path = String(pathname || "").toLowerCase();
+  const expectedShortcode = String(shortcode || "").toLowerCase();
+  const match = path.match(/^\/(?:reel|reels)\/([^/]+)\/?$/);
+  return Boolean(match && expectedShortcode && match[1] === expectedShortcode);
+}
+
+async function openExactReel(page, targetReelLink, shortcode) {
+  const startedAt = Date.now();
+
+  if (targetReelLink) {
+    try {
+      // Do not let Playwright's implicit navigation wait consume the click timeout.
+      await targetReelLink.click({ timeout: 15000, noWaitAfter: true });
+      await page.waitForFunction(
+        value => {
+          const path = location.pathname.toLowerCase().replace(/\/?$/, "/");
+          return path === `/reel/${value.toLowerCase()}/` ||
+            path === `/reels/${value.toLowerCase()}/`;
+        },
+        shortcode,
+        { timeout: REEL_ROUTE_TIMEOUT_MS }
+      );
+
+      const currentUrl = new URL(page.url());
+      if (
+        ["instagram.com", "www.instagram.com"].includes(currentUrl.hostname) &&
+        isExactReelPath(currentUrl.pathname, shortcode)
+      ) {
+        console.info("[Published Date] exact Reel opened", {
+          targetShortcode: shortcode,
+          method: "profile_grid",
+          elapsedMs: Date.now() - startedAt
+        });
+        return "profile_grid";
+      }
+    } catch (error) {
+      console.warn("[Published Date] profile-grid click did not open exact Reel; trying direct shortcode URL", {
+        targetShortcode: shortcode,
+        errorName: error?.name || "UnknownError"
+      });
+    }
+  } else {
+    console.warn("[Published Date] exact Reel absent from loaded grid; trying direct shortcode URL", {
+      targetShortcode: shortcode
+    });
+  }
+
+  // The fallback still targets the exact shortcode from the submitted Reel URL.
+  // It never substitutes a neighboring grid item or a recommended Reel.
+  const directUrl = `https://www.instagram.com/reel/${encodeURIComponent(shortcode)}/`;
+  const response = await page.goto(directUrl, {
+    waitUntil: "domcontentloaded",
+    timeout: 20000
+  });
+  const status = response?.status?.();
+  if (status === 429) {
+    throw createHttpError(429, "INSTAGRAM_RATE_LIMITED", "Instagram is temporarily rate-limiting this request. Please try again later.");
+  }
+  if (status === 404) {
+    throw createHttpError(404, "INSTAGRAM_REEL_NOT_FOUND", "This Instagram Reel could not be found.");
+  }
+  if (status && status >= 500) {
+    throw createHttpError(503, "INSTAGRAM_UNAVAILABLE", "Instagram is temporarily unavailable. Please try again later.");
+  }
+
+  const finalUrl = new URL(page.url());
+  if (
+    !["instagram.com", "www.instagram.com"].includes(finalUrl.hostname) ||
+    !isExactReelPath(finalUrl.pathname, shortcode)
+  ) {
+    throw createHttpError(
+      422,
+      "INSTAGRAM_REEL_NOT_AVAILABLE",
+      "Instagram could not open this exact Reel. It may be unavailable or restricted."
+    );
+  }
+
+  console.info("[Published Date] exact Reel opened", {
+    targetShortcode: shortcode,
+    method: "direct_shortcode_url",
+    elapsedMs: Date.now() - startedAt
+  });
+  return "direct_shortcode_url";
 }
 
 function parseInstagramTimestamp(value) {
@@ -584,32 +672,23 @@ function createInstagramPublishedDateScraper({
       const gridLookup = await findTargetReelInProfileGrid(page, targetShortcode);
       const targetReelLink = gridLookup.locator;
 
-      if (!targetReelLink) {
+      if (targetReelLink) {
+        console.info("[Published Date] exact Reel found in profile grid", {
+          targetShortcode,
+          scrollAttempts: gridLookup.scrollAttempts
+        });
+      } else {
         console.warn("[Published Date] exact Reel not found after profile grid scan", {
           targetShortcode,
           scrollAttempts: gridLookup.scrollAttempts
         });
-        throw createHttpError(
-          422,
-          "INSTAGRAM_REEL_NOT_IN_PROFILE_GRID",
-          "Instagram did not show this Reel after checking the loaded profile grid. Please retry later."
-        );
       }
 
-      console.info("[Published Date] exact Reel found in profile grid", {
-        targetShortcode,
-        scrollAttempts: gridLookup.scrollAttempts
-      });
-
-      await targetReelLink.click({ timeout: 15000 });
-      await page.waitForFunction(
-        shortcode => location.pathname.includes("/reel/" + shortcode + "/") || location.pathname.includes("/reels/" + shortcode + "/"),
-        targetShortcode,
-        { timeout: REEL_ROUTE_TIMEOUT_MS }
-      );
+      await openExactReel(page, targetReelLink, targetShortcode);
 
       const reelCurrentUrl = new URL(page.url());
-      if (!["instagram.com", "www.instagram.com"].includes(reelCurrentUrl.hostname)) {
+      if (!["instagram.com", "www.instagram.com"].includes(reelCurrentUrl.hostname) ||
+          !isExactReelPath(reelCurrentUrl.pathname, targetShortcode)) {
         throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected the Reel to an unexpected page.");
       }
 
@@ -774,5 +853,7 @@ module.exports = {
   parseInstagramTimestamp,
   findExactReelPublishedTimestamp,
   parseInstagramJsonResponseText,
-  waitForInstagramResponseTasks
+  waitForInstagramResponseTasks,
+  isExactReelPath,
+  openExactReel
 };

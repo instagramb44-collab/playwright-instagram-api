@@ -4,7 +4,9 @@ const {
   createInstagramPublishedDateScraper,
   normalizePublishedDate,
   closePublishedDateBrowserSession,
-  waitForInstagramResponseTasks
+  waitForInstagramResponseTasks,
+  isExactReelPath,
+  openExactReel
 } = require("../services/instagramPublishedDateScraper");
 
 function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate ? [rawDate, rawDate] : [], responseStatus = 200, finalUrl, storageState = { cookies: [] }, now = Date.parse("2026-12-08T00:00:00.000Z"), navigationError } = {}) {
@@ -62,6 +64,32 @@ function createHarness({ rawDate, firstTimeDate = rawDate, timeValues = rawDate 
   });
   return { scraper, calls, cleanup: () => closePublishedDateBrowserSession() };
 }
+
+test("accepts only the exact Reel shortcode route with optional trailing slash", () => {
+  assert.equal(isExactReelPath("/reel/Dg0SVDttTc8/", "Dg0SVDttTc8"), true);
+  assert.equal(isExactReelPath("/reels/Dg0SVDttTc8", "Dg0SVDttTc8"), true);
+  assert.equal(isExactReelPath("/reel/Dg0SVDttTc8/comments/", "Dg0SVDttTc8"), false);
+  assert.equal(isExactReelPath("/reel/DifferentShortcode/", "Dg0SVDttTc8"), false);
+});
+
+test("opens the exact Reel URL when the profile grid does not expose the shortcode", async () => {
+  let currentUrl = "https://www.instagram.com/creator/reels/";
+  const navigationUrls = [];
+  const page = {
+    goto: async url => {
+      navigationUrls.push(url);
+      currentUrl = url;
+      return { status: () => 200 };
+    },
+    url: () => currentUrl
+  };
+
+  const method = await openExactReel(page, null, "Dg0SVDttTc8");
+
+  assert.equal(method, "direct_shortcode_url");
+  assert.deepEqual(navigationUrls, ["https://www.instagram.com/reel/Dg0SVDttTc8/"]);
+  assert.equal(isExactReelPath(new URL(currentUrl).pathname, "Dg0SVDttTc8"), true);
+});
 
 test("extracts and normalizes the actual time[datetime] value", async () => {
   const { scraper, calls, cleanup } = createHarness({ rawDate: "2026-12-07T10:30:00+00:00" });
