@@ -4,9 +4,14 @@ on:
   push:
     branches:
       - feature/reel-live-browser-streaming
+      - fix/platform-auth-sessions-ownership
+      - fix/pub-run-exact-reel-timestamp-fallback
+      - fix/pub-run-exact-reel-timestamp-render
   pull_request:
     branches:
       - feature/supabase-instagram-sessions
+      - fix/pub-run-restore-pr19-date-fallback
+      - fix/platform-auth-sessions-ownership
 
 jobs:
   test:
