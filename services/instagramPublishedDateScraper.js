@@ -342,7 +342,6 @@ async function waitForInstagramResponseTasks(tasks, timeoutMs = 2000) {
       Promise.allSettled(tasks).then(() => "completed"),
       new Promise(resolve => {
         timeout = setTimeout(() => resolve("timeout"), timeoutMs);
-        timeout.unref?.();
       })
     ]);
   } finally {
