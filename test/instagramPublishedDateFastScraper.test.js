@@ -2,7 +2,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createInstagramPublishedDateFastScraper,
-  closePublishedDateFastBrowserSession
+  closePublishedDateFastBrowserSession,
+  normalizeFastTimestamp,
+  findExactReelFastTimestamps
 } = require("../services/instagramPublishedDateFastScraper");
 
 function createHarness({ payload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
@@ -163,4 +165,47 @@ test("accepts text/plain Instagram JSON and the additional timestamp fields used
   assert.equal(result.status, "completed");
   assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
   assert.equal(result.extractionSource, "FAST");
+});
+
+
+test("normalizes Unix timestamp strings as seconds instead of parsing them as date text", () => {
+  assert.equal(
+    normalizeFastTimestamp("1796725800"),
+    "2026-12-08T10:30:00.000Z"
+  );
+});
+
+test("normalizes Unix timestamp strings in milliseconds", () => {
+  assert.equal(
+    normalizeFastTimestamp("1796725800000"),
+    "2026-12-08T10:30:00.000Z"
+  );
+});
+
+test("normalizes ISO timestamp strings", () => {
+  assert.equal(
+    normalizeFastTimestamp("2026-12-08T10:30:00.000Z"),
+    "2026-12-08T10:30:00.000Z"
+  );
+});
+
+test("finds the exact shortcode across every timestamp field used by local Fast", () => {
+  const fields = [
+    "taken_at_timestamp",
+    "taken_at",
+    "published_at",
+    "date_published",
+    "upload_date",
+    "created_at"
+  ];
+  for (const field of fields) {
+    const matches = findExactReelFastTimestamps(
+      { data: { media: [{ code: "Target123", [field]: "1796725800" }] } },
+      "Target123"
+    );
+    assert.deepEqual(matches, [{
+      field,
+      publishedAt: "2026-12-08T10:30:00.000Z"
+    }]);
+  }
 });
