@@ -45,6 +45,24 @@ function queryString(values) {
   return new URLSearchParams(values).toString();
 }
 
+async function syncQueuedPubRunSharedState(userId, itemMetadataMap, method) {
+  const { updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
+  for (const metadata of Object.values(itemMetadataMap || {})) {
+    if (!metadata?.analysisId || !metadata?.shortcode) continue;
+    const targets = metadata.analysisTargets?.length
+      ? metadata.analysisTargets
+      : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+    for (const target of targets) {
+      await updateCompetitorReelPubRunState(userId, target.analysisId, target.shortcode, {
+        status: "waiting",
+        method
+      }).catch(error => {
+        console.warn("[Pub Run] Unable to synchronize queued Reel status:", error.message);
+      });
+    }
+  }
+}
+
 async function createPubRunTask(userId, items) {
   if (!userId || !Array.isArray(items) || items.length === 0) {
     throw new Error("A verified user and at least one Pub Run item are required.");
@@ -136,6 +154,7 @@ async function createPubRunTask(userId, items) {
     throw error;
   }
 
+  await syncQueuedPubRunSharedState(userId, itemMetadata, "slow");
   return job;
 }
 
@@ -234,6 +253,7 @@ async function createPubRunFastTask(userId, items) {
     throw error;
   }
 
+  await syncQueuedPubRunSharedState(userId, itemMetadata, "fast");
   return job;
 }
 
