@@ -3,15 +3,21 @@ const {
   scrapeInstagramPublishedDate,
   closePublishedDateBrowserSession
 } = require("./instagramPublishedDateScraper");
+const {
+  scrapeInstagramPublishedDateFast,
+  closePublishedDateFastBrowserSession
+} = require("./instagramPublishedDateFastScraper");
 const { updateCompetitorReelPublishedAt } = require("./competitorAnalysisHistoryStore");
 const {
   claimNextPendingItem,
+  claimNextPendingFastItem,
   markItem,
   saveScraperResult,
   fetchJob,
   updateJob,
   refreshJobProgress,
   recoverExpiredItemLocks,
+  recoverExpiredFastItemLocks,
   getNextQueueWakeDelayMs
 } = require("./scraperTaskStore");
 
@@ -62,13 +68,37 @@ async function processClaimedItem(item) {
       await updateJob(job.id, job.user_id, { status: "processing", started_at: new Date().toISOString() });
     }
 
-    // Keep the verified Playwright publication-date scraper unchanged.
-    // One item is processed at a time through its existing browser-capacity guard.
-    const result = await scrapeInstagramPublishedDate(
-      item.user_id,
-      item.normalized_url,
-      metadata.username
-    );
+    const isFastItem = item.item_type === "published_date_fast";
+
+    // Both methods share the one Render Chromium slot. Close the other method's
+    // idle context before switching engines so Fast and Slow never compete for memory.
+    if (isFastItem) {
+      await closePublishedDateBrowserSession();
+    } else {
+      await closePublishedDateFastBrowserSession();
+    }
+
+    // The existing Slow scraper call and its extraction logic remain unchanged.
+    const result = isFastItem
+      ? await scrapeInstagramPublishedDateFast(item.user_id, item.normalized_url)
+      : await scrapeInstagramPublishedDate(
+          item.user_id,
+          item.normalized_url,
+          metadata.username
+        );
+
+    // A Fast miss is a real failed item, not a completed/unavailable result.
+    // It is left for the user's explicit Run Failed Reels Using Slow action.
+    if (isFastItem && (result.status !== "completed" || !result.publishedDate)) {
+      await markItem(item.id, {
+        status: "failed",
+        processed_at: new Date().toISOString(),
+        locked_at: null,
+        locked_by: null,
+        error_message: (result.reason || "Fast extraction did not return a verified publication date.").slice(0, 500)
+      });
+      return;
+    }
 
     await saveScraperResult(item, metadata, result);
 
@@ -138,11 +168,14 @@ async function drainPubRunQueue() {
 
   try {
     await recoverExpiredItemLocks(5);
+    await recoverExpiredFastItemLocks(5);
 
-    // Deliberately sequential: the existing Render service has one shared
-    // Chromium slot and Pub Run must not start parallel Instagram browsers.
+    // Deliberately sequential: Fast and Slow share one Chromium slot.
+    // Fast items are preferred; only an explicit fallback changes an item
+    // to published_date so the unchanged Slow scraper can process it.
     while (true) {
-      const item = await claimNextPendingItem(WORKER_ID);
+      const item = await claimNextPendingFastItem(WORKER_ID) ||
+        await claimNextPendingItem(WORKER_ID);
       if (!item) break;
       await processClaimedItem(item);
     }
@@ -156,6 +189,9 @@ async function drainPubRunQueue() {
   } finally {
     await closePublishedDateBrowserSession().catch(error => {
       console.warn("[Pub Run] Reusable browser session cleanup failed:", error.message);
+    });
+    await closePublishedDateFastBrowserSession().catch(error => {
+      console.warn("[Pub Run Fast] Reusable browser session cleanup failed:", error.message);
     });
     draining = false;
     if (wakeRequested) {
