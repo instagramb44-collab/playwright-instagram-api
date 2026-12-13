@@ -294,11 +294,11 @@ function createInstagramPublishedDateFastScraper({
               !responseUrl.hostname.endsWith(".instagram.com")
             ) return;
 
-            if (!/graphql|api\\/v1|reel|media/i.test(responseUrl.pathname)) return;
+            if (!/graphql|api\/v1|reel|media/i.test(responseUrl.pathname)) return;
 
             const headers = await response.allHeaders().catch(() => ({}));
             const contentType = String(headers["content-type"] || "").split(";")[0];
-            if (!/json|javascript|text\\/plain/i.test(contentType)) return;
+            if (!/json|javascript|text\/plain/i.test(contentType)) return;
 
             const declaredLength = Number(headers["content-length"] || 0);
             if (declaredLength > MAX_RESPONSE_BYTES) return;
