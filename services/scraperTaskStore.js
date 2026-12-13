@@ -170,6 +170,7 @@ async function createPubRunFastTask(userId, items) {
         shortcode: item.shortcode,
         analysisId: item.analysisId,
         analysisTargets: [],
+        taskType: "pub_run_fast",
         extractionSource: "FAST"
       };
     }
@@ -372,7 +373,7 @@ async function markItem(itemId, patch) {
 
 async function saveScraperResult(item, metadata, result) {
   const extractedData = {
-    taskType: "pub_run",
+    taskType: metadata.taskType || "pub_run",
     status: result.status,
     publishedDate: result.publishedDate || null,
     ageHours: Number.isFinite(result.ageHours) ? result.ageHours : null,
