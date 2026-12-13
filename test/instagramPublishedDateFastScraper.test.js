@@ -1,0 +1,140 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  createInstagramPublishedDateFastScraper,
+  closePublishedDateFastBrowserSession
+} = require("../services/instagramPublishedDateFastScraper");
+
+function createHarness({ payload, storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
+  const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0 };
+  let currentUrl = "https://www.instagram.com/reel/Target123/";
+  let responseHandler;
+
+  const page = {
+    route: async () => {},
+    on: (event, handler) => {
+      if (event === "response") responseHandler = handler;
+    },
+    goto: async () => {
+      if (navigationError) throw navigationError;
+      if (payload && responseHandler) {
+        responseHandler({
+          url: () => "https://www.instagram.com/graphql/query/",
+          allHeaders: async () => ({ "content-type": "application/json" }),
+          text: async () => JSON.stringify(payload),
+          status: () => 200,
+          request: () => ({ resourceType: () => "xhr" })
+        });
+      }
+      return { status: () => responseStatus };
+    },
+    waitForTimeout: async () => {},
+    url: () => currentUrl,
+    close: async () => {}
+  };
+
+  const browser = {
+    isConnected: () => true,
+    newContext: async () => ({
+      newPage: async () => page,
+      close: async () => { calls.contextClosed += 1; }
+    }),
+    close: async () => { calls.browserClosed += 1; }
+  };
+
+  const scraper = createInstagramPublishedDateFastScraper({
+    chromium: {
+      launch: async () => {
+        calls.launched += 1;
+        return browser;
+      }
+    },
+    loadStorageState: async () => storageState,
+    acquireBrowserSlot: () => () => { calls.released += 1; },
+    now: () => Date.parse("2026-12-13T00:00:00.000Z")
+  });
+
+  return { scraper, calls, cleanup: () => closePublishedDateFastBrowserSession() };
+}
+
+test("extracts a timestamp from the exact Reel object in a network response", async () => {
+  const { scraper, cleanup } = createHarness({
+    payload: {
+      data: {
+        media: [
+          { code: "Other123", taken_at: 1790000000 },
+          { code: "Target123", taken_at: 1796725800 }
+        ]
+      }
+    }
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "completed");
+  assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
+  assert.equal(result.extractionSource, "FAST");
+});
+
+test("does not use a timestamp belonging to another Reel", async () => {
+  const { scraper, cleanup } = createHarness({
+    payload: {
+      data: {
+        media: [{ code: "Other123", taken_at: 1796725800 }]
+      }
+    }
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.publishedDate, null);
+});
+
+test("requires the authenticated user's saved Instagram session", async () => {
+  const { scraper, calls, cleanup } = createHarness({ storageState: null });
+
+  await assert.rejects(
+    () => scraper("user-1", "https://www.instagram.com/reel/Target123/"),
+    { status: 409, code: "INSTAGRAM_NOT_CONNECTED" }
+  );
+  await cleanup();
+
+  assert.equal(calls.launched, 0);
+});
+
+test("rejects invalid Reel URLs before launching Chromium", async () => {
+  const { scraper, calls, cleanup } = createHarness();
+
+  await assert.rejects(
+    () => scraper("user-1", "https://example.com/reel/Target123/"),
+    { status: 400, code: "INVALID_REEL_URL" }
+  );
+  await cleanup();
+
+  assert.equal(calls.launched, 0);
+});
+
+test("releases the browser session after a navigation timeout", async () => {
+  const { scraper, calls, cleanup } = createHarness({
+    navigationError: Object.assign(new Error("timed out"), { name: "TimeoutError" })
+  });
+
+  await assert.rejects(
+    () => scraper("user-1", "https://www.instagram.com/reel/Target123/"),
+    { status: 504, code: "INSTAGRAM_TIMEOUT" }
+  );
+  await cleanup();
+
+  assert.equal(calls.contextClosed, 1);
+  assert.equal(calls.browserClosed, 1);
+  assert.equal(calls.released, 1);
+});
