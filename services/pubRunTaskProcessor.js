@@ -146,7 +146,7 @@ async function processClaimedItem(item) {
     if (result.status !== "completed" || !result.publishedDate) {
       for (const target of historyTargets) {
         await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
-          status: "failed",
+          status: isFastItem ? "failed" : "unavailable",
           method: extractionMethod,
           error: "Instagram did not provide a verified publication date."
         });
