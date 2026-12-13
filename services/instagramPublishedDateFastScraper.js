@@ -25,12 +25,12 @@ const FAST_TIMESTAMP_FIELDS = [
 ];
 
 function normalizeFastTimestamp(value) {
-  if (typeof value === "string" && !/^\\d+$/.test(value)) {
+  if (typeof value === "string" && !/^\d+$/.test(value.trim())) {
     const parsed = Date.parse(value);
     return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
   }
 
-  const number = Number(value);
+  const number = Number(typeof value === "string" ? value.trim() : value);
   if (!Number.isFinite(number) || number <= 0) return null;
 
   const milliseconds = number < 100000000000 ? number * 1000 : number;
@@ -265,6 +265,7 @@ function createInstagramPublishedDateFastScraper({
 
       const responseTasks = [];
       const matchedDates = new Set();
+      const responseDiagnostics = { seen: 0, eligible: 0, parsed: 0, parseFailed: 0, exactShortcodeMatched: 0, bodyReadFailed: 0 };
       const bodyReadWaiters = [];
       let activeBodyReads = 0;
 
@@ -283,6 +284,7 @@ function createInstagramPublishedDateFastScraper({
       };
 
       page.on("response", response => {
+        responseDiagnostics.seen += 1;
         if (responseTasks.length >= MAX_RESPONSE_COUNT) return;
 
         const task = (async () => {
@@ -300,6 +302,7 @@ function createInstagramPublishedDateFastScraper({
             const contentType = String(headers["content-type"] || "").split(";")[0];
             if (!/json|javascript|text\/plain/i.test(contentType)) return;
 
+            responseDiagnostics.eligible += 1;
             const declaredLength = Number(headers["content-length"] || 0);
             if (declaredLength > MAX_RESPONSE_BYTES) return;
 
@@ -314,16 +317,27 @@ function createInstagramPublishedDateFastScraper({
             if (!responseText || responseText.length > MAX_RESPONSE_BYTES) return;
 
             const payload = parseInstagramJsonResponseText(responseText);
-            if (!payload) return;
+            if (!payload) {
+              responseDiagnostics.parseFailed += 1;
+              return;
+            }
+            responseDiagnostics.parsed += 1;
 
             // Use the same exact-shortcode object matching and timestamp fields
             // as the proven local Fast script. Never accept a nearby Reel's date.
             const candidates = findExactReelFastTimestamps(payload, targetShortcode);
+            if (candidates.length) responseDiagnostics.exactShortcodeMatched += 1;
             for (const candidate of candidates) {
               matchedDates.add(candidate.publishedAt);
             }
-          } catch {
-            // A single unreadable response must not interrupt the Reel extraction.
+          } catch (error) {
+            responseDiagnostics.bodyReadFailed += 1;
+            console.warn("[Published Date Fast] Instagram response inspection failed", {
+              shortcode: targetShortcode,
+              responsePath: (() => { try { return new URL(response.url()).pathname.slice(0, 160); } catch { return "unknown"; } })(),
+              errorName: error?.name || "UnknownError",
+              message: String(error?.message || "Unknown error").slice(0, 200)
+            });
           }
         })();
 
@@ -360,6 +374,12 @@ function createInstagramPublishedDateFastScraper({
 
       await page.waitForTimeout(PAGE_SETTLE_MS);
       await Promise.allSettled(responseTasks);
+      console.info("[Published Date Fast] Instagram response diagnostics", {
+        shortcode: targetShortcode,
+        ...responseDiagnostics,
+        uniqueExactTimestamps: matchedDates.size,
+        timestampFields: FAST_TIMESTAMP_FIELDS
+      });
 
       const currentUrl = new URL(page.url());
       if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
@@ -453,5 +473,7 @@ const scrapeInstagramPublishedDateFast = createInstagramPublishedDateFastScraper
 module.exports = {
   scrapeInstagramPublishedDateFast,
   createInstagramPublishedDateFastScraper,
-  closePublishedDateFastBrowserSession
+  closePublishedDateFastBrowserSession,
+  normalizeFastTimestamp,
+  findExactReelFastTimestamps
 };
