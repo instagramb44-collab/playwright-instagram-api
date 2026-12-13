@@ -303,6 +303,19 @@ async function fetchRecentFastTasksForUser(userId, limit = 20) {
   return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
 }
 
+// Combined history for the shared Reels Research dataset. This exposes both
+// execution methods without merging or mutating their individual task records.
+async function fetchRecentResearchTasksForUser(userId, limit = 20) {
+  const jobs = await platformRequest("scraper_jobs?" + queryString({
+    select: "id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,error_message,created_at,started_at,completed_at",
+    user_id: "eq." + userId,
+    job_type: "in.(pub_run,pub_run_fast)",
+    order: "created_at.desc",
+    limit: String(Math.min(50, Math.max(1, limit)))
+  }));
+  return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
+}
+
 async function claimNextPendingFastItem(workerId) {
   const candidates = await platformRequest("scraper_job_items?" + queryString({
     select: "id,job_id,user_id,input_url,normalized_url,item_type,attempt_count,max_attempts",
@@ -610,6 +623,7 @@ module.exports = {
   fetchTaskForUser,
   fetchRecentTasksForUser,
   fetchRecentFastTasksForUser,
+  fetchRecentResearchTasksForUser,
   claimNextPendingItem,
   claimNextPendingFastItem,
   markItem,
