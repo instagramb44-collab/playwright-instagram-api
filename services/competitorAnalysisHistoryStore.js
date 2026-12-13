@@ -121,7 +121,7 @@ async function fetchCompetitorAnalysisById(userId, historyId) {
 }
 
 
-async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, publishedAt) {
+async function updateCompetitorReelPubRunState(userId, historyId, shortcode, state = {}) {
   const history = await fetchCompetitorAnalysisById(userId, historyId);
   if (!history) {
     const error = new Error("Competitor analysis not found.");
@@ -136,12 +136,13 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
     if (/^[A-Za-z0-9_-]{5,20}$/.test(trimmed)) return trimmed;
     try {
       const parsed = new URL(trimmed);
-      const match = parsed.pathname.match(/(?:^|\/)(?:reel|reels|p)\/([A-Za-z0-9_-]+)\/?$/i);
+      const match = parsed.pathname.match(/(?:^|\\/)(?:reel|reels|p)\\/([A-Za-z0-9_-]+)\\/?$/i);
       return match ? match[1] : null;
     } catch {
       return null;
     }
   };
+  const targetShortcode = normalizeShortcode(shortcode);
   const index = reels.findIndex(reel => {
     if (!reel || typeof reel !== "object") return false;
     const storedShortcodes = [
@@ -153,7 +154,7 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
       reel.url,
       reel.permalink
     ].map(normalizeShortcode).filter(Boolean);
-    return storedShortcodes.includes(shortcode);
+    return targetShortcode && storedShortcodes.includes(targetShortcode);
   });
   if (index < 0) {
     const error = new Error("Reel was not found in this competitor analysis.");
@@ -161,23 +162,43 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
     throw error;
   }
 
-  // A verified publication date is shared by Fast and Slow. Do not
-  // replace an already-saved date if the same Reel is submitted again.
-  const existingPublishedAt = reels[index]?.publishedAt;
-  if (typeof existingPublishedAt === "string" &&
-      Number.isFinite(Date.parse(existingPublishedAt))) {
-    return reels[index];
+  const current = reels[index];
+  const patch = {};
+  const requestedDate = typeof state.publishedAt === "string" ? state.publishedAt : null;
+  const existingDate = typeof current.publishedAt === "string" &&
+    Number.isFinite(Date.parse(current.publishedAt))
+    ? current.publishedAt
+    : null;
+
+  // A previously verified publication date is authoritative and is never overwritten.
+  if (!existingDate && requestedDate && Number.isFinite(Date.parse(requestedDate))) {
+    patch.publishedAt = requestedDate;
+  }
+  if (["waiting", "processing", "completed", "failed"].includes(state.status)) {
+    patch.publishedAtStatus = existingDate ? "completed" : state.status;
+  }
+  if (state.method === "fast" || state.method === "slow") {
+    patch.publishedAtMethod = state.method;
+  }
+  if (typeof state.error === "string" && state.error.trim()) {
+    patch.publishedAtError = state.error.trim().slice(0, 500);
+  } else if (state.status === "processing" || state.status === "completed" || state.status === "waiting") {
+    patch.publishedAtError = null;
   }
 
+  if (Object.keys(patch).length === 0) return current;
   const updatedReels = reels.map((reel, reelIndex) =>
-    reelIndex === index
-      ? { ...reel, publishedAt, publishedAtStatus: "completed" }
-      : reel
+    reelIndex === index ? { ...reel, ...patch } : reel
   );
-  await updateCompetitorAnalysisHistory(userId, historyId, {
-    reels_data: updatedReels
-  });
+  await updateCompetitorAnalysisHistory(userId, historyId, { reels_data: updatedReels });
   return updatedReels[index];
+}
+
+async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, publishedAt) {
+  return updateCompetitorReelPubRunState(userId, historyId, shortcode, {
+    status: "completed",
+    publishedAt
+  });
 }
 
 async function failStaleCompetitorAnalyses(olderThanMinutes = 10) {
@@ -208,5 +229,6 @@ module.exports = {
   updateCompetitorAnalysisHistory,
   fetchCompetitorAnalysisHistory,
   fetchCompetitorAnalysisById,
-  updateCompetitorReelPublishedAt
+  updateCompetitorReelPublishedAt,
+  updateCompetitorReelPubRunState
 };
