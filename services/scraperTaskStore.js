@@ -478,7 +478,7 @@ async function syncRecoveredPubRunSharedState(item, status, errorMessage) {
 async function recoverExpiredItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
-    select: "id,job_id,user_id,attempt_count,max_attempts",
+    select: "id,job_id,user_id,normalized_url,item_type,attempt_count,max_attempts",
     status: "eq.processing",
     item_type: "eq.published_date",
     locked_at: "lt." + cutoff
@@ -505,7 +505,7 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
 async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
-    select: "id,job_id,user_id",
+    select: "id,job_id,user_id,normalized_url,item_type",
     status: "eq.processing",
     item_type: "eq.published_date_fast",
     locked_at: "lt." + cutoff
