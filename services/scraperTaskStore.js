@@ -487,6 +487,9 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
 async function prepareFastTaskSlowFallback(jobId, userId) {
   const job = await fetchJob(jobId, userId);
   if (!job || job.job_type !== "pub_run_fast") return null;
+  if (["queued", "processing"].includes(job.status)) {
+    return { notReady: true, converted: 0, task: await fetchTaskForUser(jobId, userId) };
+  }
 
   const items = await fetchJobItems(jobId, userId);
   const failedFastItems = items.filter(item =>
