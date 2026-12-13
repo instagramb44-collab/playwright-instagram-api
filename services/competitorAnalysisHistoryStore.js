@@ -174,7 +174,7 @@ async function updateCompetitorReelPubRunState(userId, historyId, shortcode, sta
   if (!existingDate && requestedDate && Number.isFinite(Date.parse(requestedDate))) {
     patch.publishedAt = requestedDate;
   }
-  if (["waiting", "processing", "completed", "failed"].includes(state.status)) {
+  if (["waiting", "processing", "completed", "failed", "unavailable"].includes(state.status)) {
     patch.publishedAtStatus = existingDate ? "completed" : state.status;
   }
   if (state.method === "fast" || state.method === "slow") {
