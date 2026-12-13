@@ -72,6 +72,18 @@ All endpoints require a Platform Supabase access token. Browser sessions are hel
 
 **Security and operational limits:** ReelData does not store Instagram passwords in plaintext, bypass CAPTCHA/2FA, or evade Instagram restrictions. Users enter credentials on Instagram itself. Browser login sessions are process-local and expire after 10 minutes.
 
+
+### Reels Research Fast
+
+- `POST /api/tasks/pub-run-fast` — authenticated; accepts the same `items` shape as `POST /api/tasks/pub-run` (`reelUrl`, `username`, `shortcode`, and `analysisId`). Creates a durable Fast task in the shared Platform Supabase scraper tables.
+- `GET /api/tasks?type=pub_run_fast&limit=20` — returns the signed-in user's Fast task history.
+- `GET /api/tasks/:taskId` — returns an owned Slow or Fast Pub Run task.
+- `POST /api/tasks/pub-run-fast/:taskId/run-failed-using-slow` — available only after Fast processing finishes. Converts only failed Fast items into the existing Slow queue, preserving each failed item's database ID. Fast successes are not requeued.
+- Fast extraction opens the exact Reel URL and accepts only a timestamp attached to an Instagram response object whose shortcode exactly matches the requested Reel. Ambiguous, missing, invalid, or future timestamps are marked failed; the Fast worker does not automatically fall back.
+- Fast and Slow results use the same `scraper_results` table and update the same Competitor Analysis history records. The `extracted_data.extractionSource` value identifies `FAST` or `SLOW_FALLBACK`.
+- Fast and Slow work is processed sequentially through the existing shared Chromium capacity guard. The established Slow extraction function remains the Slow path.
+
+
 ## Reel creator lookup
 - `POST /api/instagram/reel/profile` — looks up the creator for one Reel URL.
 - Requires a valid Platform Supabase bearer token and the signed-in user's connected Instagram account.
