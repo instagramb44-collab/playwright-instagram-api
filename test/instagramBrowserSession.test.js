@@ -108,6 +108,44 @@ test("browser frames and inputs are restricted to the owning user", async () => 
   await sessions.closeOwnedSession(sessionId, "owner");
 });
 
+test("frame polling does not extend the login idle timeout", async () => {
+  const originalNow = Date.now;
+  const startedAt = originalNow();
+  const result = await sessions.startLoginSession("idle-frame-user");
+  const fake = activeFakes.at(-1);
+
+  try {
+    Date.now = () => startedAt + 10 * 60 * 1000 + 1;
+    assert.equal(await sessions.getFrame(result.sessionId, "idle-frame-user"), null);
+    await Promise.resolve();
+    assert.equal(fake.page.closed, true);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("real user input refreshes the login idle timeout", async () => {
+  const originalNow = Date.now;
+  const startedAt = originalNow();
+  const result = await sessions.startLoginSession("active-input-user");
+
+  try {
+    Date.now = () => startedAt + 9 * 60 * 1000;
+    assert.equal(await sessions.sendInput(result.sessionId, "active-input-user", {
+      action: "press",
+      key: "Tab"
+    }), true);
+
+    Date.now = () => startedAt + 18 * 60 * 1000;
+    assert.equal(await sessions.getFrame(result.sessionId, "active-input-user") instanceof Buffer, true);
+
+    Date.now = () => startedAt + 19 * 60 * 1000 + 1;
+    assert.equal(await sessions.getFrame(result.sessionId, "active-input-user"), null);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
 test("allows only one Chromium login session across users by default", async () => {
   const first = await sessions.startLoginSession("multi-user-1");
   await assert.rejects(
