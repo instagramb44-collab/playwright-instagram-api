@@ -7,10 +7,23 @@ const {
   findExactReelFastTimestamps
 } = require("../services/instagramPublishedDateFastScraper");
 
-function createHarness({ payload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
+function createHarness({ payload, lateResponsePayload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0 };
   let currentUrl = "https://www.instagram.com/reel/Target123/";
   let responseHandler;
+  let pageClosed = false;
+
+  const emitResponse = responsePayload => responseHandler?.({
+    url: () => "https://www.instagram.com/graphql/query/",
+    allHeaders: async () => ({ "content-type": contentType }),
+    finished: async () => {},
+    text: async () => {
+      if (pageClosed) throw new Error("page closed before response body was read");
+      return JSON.stringify(responsePayload);
+    },
+    status: () => 200,
+    request: () => ({ resourceType: () => "xhr" })
+  });
 
   const page = {
     route: async () => {},
@@ -19,20 +32,17 @@ function createHarness({ payload, contentType = "application/json", storageState
     },
     goto: async () => {
       if (navigationError) throw navigationError;
-      if (payload && responseHandler) {
-        responseHandler({
-          url: () => "https://www.instagram.com/graphql/query/",
-          allHeaders: async () => ({ "content-type": contentType }),
-          text: async () => JSON.stringify(payload),
-          status: () => 200,
-          request: () => ({ resourceType: () => "xhr" })
-        });
-      }
+      if (payload) emitResponse(payload);
       return { status: () => responseStatus };
     },
-    waitForTimeout: async () => {},
+    waitForTimeout: async ms => {
+      if (ms === 12000 && lateResponsePayload) {
+        setTimeout(() => emitResponse(lateResponsePayload), 20);
+      }
+      if (ms !== 12000) await new Promise(resolve => setTimeout(resolve, ms));
+    },
     url: () => currentUrl,
-    close: async () => {}
+    close: async () => { pageClosed = true; }
   };
 
   const browser = {
@@ -167,6 +177,24 @@ test("accepts text/plain Instagram JSON and the additional timestamp fields used
   assert.equal(result.extractionSource, "FAST");
 });
 
+
+
+test("keeps the page open for Instagram responses arriving just after the initial settle delay", async () => {
+  const { scraper, cleanup } = createHarness({
+    lateResponsePayload: {
+      data: { media: [{ code: "Target123", taken_at: 1796725800 }] }
+    }
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "completed");
+  assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
+});
 
 test("normalizes Unix timestamp strings as seconds instead of parsing them as date text", () => {
   assert.equal(
