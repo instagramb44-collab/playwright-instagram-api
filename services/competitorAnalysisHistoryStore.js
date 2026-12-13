@@ -161,6 +161,14 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
     throw error;
   }
 
+  // A verified publication date is shared by Fast and Slow. Do not
+  // replace an already-saved date if the same Reel is submitted again.
+  const existingPublishedAt = reels[index]?.publishedAt;
+  if (typeof existingPublishedAt === "string" &&
+      Number.isFinite(Date.parse(existingPublishedAt))) {
+    return reels[index];
+  }
+
   const updatedReels = reels.map((reel, reelIndex) =>
     reelIndex === index
       ? { ...reel, publishedAt, publishedAtStatus: "completed" }
