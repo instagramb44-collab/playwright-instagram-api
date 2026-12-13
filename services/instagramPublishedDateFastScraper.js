@@ -397,7 +397,14 @@ function createInstagramPublishedDateFastScraper({
         ) break;
         await page.waitForTimeout(100);
       }
-      if (responseTasks.size) await Promise.allSettled([...responseTasks]);
+      if (responseTasks.size) {
+        console.warn("[Published Date Fast] response drain deadline reached; closing page to release pending reads", {
+          shortcode: targetShortcode,
+          pendingReads: responseTasks.size
+        });
+        await page.close().catch(() => {});
+        await Promise.allSettled([...responseTasks]);
+      }
 
       console.info("[Published Date Fast] Instagram response diagnostics", {
         shortcode: targetShortcode,
