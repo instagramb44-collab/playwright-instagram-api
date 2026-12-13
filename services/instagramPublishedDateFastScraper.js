@@ -8,11 +8,62 @@ const {
 } = require("./instagramPublishedDateScraper");
 
 const NAVIGATION_TIMEOUT_MS = 45000;
-const PAGE_SETTLE_MS = 10000;
-const MAX_RESPONSE_COUNT = 40;
-const MAX_RESPONSE_BYTES = 1500000;
+const PAGE_SETTLE_MS = 12000;
+// Match the proven local Fast extractor while keeping Render response reads bounded.
+const MAX_RESPONSE_COUNT = 100;
+const MAX_RESPONSE_BYTES = 15000000;
 const MAX_CONCURRENT_BODY_READS = 3;
 const BROWSER_SESSION_IDLE_MS = 30000;
+
+const FAST_TIMESTAMP_FIELDS = [
+  "taken_at_timestamp",
+  "taken_at",
+  "published_at",
+  "date_published",
+  "upload_date",
+  "created_at"
+];
+
+function normalizeFastTimestamp(value) {
+  if (typeof value === "string" && !/^\\d+$/.test(value)) {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+  }
+
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return null;
+
+  const milliseconds = number < 100000000000 ? number * 1000 : number;
+  const date = new Date(milliseconds);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function findExactReelFastTimestamps(data, shortcode, matches = [], depth = 0) {
+  if (!data || typeof data !== "object" || depth > 32) return matches;
+
+  if (Array.isArray(data)) {
+    for (const item of data.slice(0, 2000)) {
+      findExactReelFastTimestamps(item, shortcode, matches, depth + 1);
+    }
+    return matches;
+  }
+
+  const objectShortcode = data.code || data.shortcode || data.short_code;
+  if (objectShortcode === shortcode) {
+    for (const field of FAST_TIMESTAMP_FIELDS) {
+      if (data[field] === undefined || data[field] === null) continue;
+      const publishedAt = normalizeFastTimestamp(data[field]);
+      if (publishedAt) matches.push({ field, publishedAt });
+    }
+  }
+
+  for (const value of Object.values(data)) {
+    if (value && typeof value === "object") {
+      findExactReelFastTimestamps(value, shortcode, matches, depth + 1);
+    }
+  }
+  return matches;
+}
 
 let activeBrowserSession = null;
 let browserSessionCreation = null;
@@ -243,11 +294,11 @@ function createInstagramPublishedDateFastScraper({
               !responseUrl.hostname.endsWith(".instagram.com")
             ) return;
 
-            if (!/graphql|api.v1|reel|media/i.test(responseUrl.pathname)) return;
+            if (!/graphql|api\\/v1|reel|media/i.test(responseUrl.pathname)) return;
 
             const headers = await response.allHeaders().catch(() => ({}));
             const contentType = String(headers["content-type"] || "").split(";")[0];
-            if (!/json|javascript/i.test(contentType)) return;
+            if (!/json|javascript|text\\/plain/i.test(contentType)) return;
 
             const declaredLength = Number(headers["content-length"] || 0);
             if (declaredLength > MAX_RESPONSE_BYTES) return;
@@ -265,12 +316,12 @@ function createInstagramPublishedDateFastScraper({
             const payload = parseInstagramJsonResponseText(responseText);
             if (!payload) return;
 
-            const publishedDate = findExactReelPublishedTimestamp(
-              payload,
-              targetShortcode
-            );
-
-            if (publishedDate) matchedDates.add(publishedDate);
+            // Use the same exact-shortcode object matching and timestamp fields
+            // as the proven local Fast script. Never accept a nearby Reel's date.
+            const candidates = findExactReelFastTimestamps(payload, targetShortcode);
+            for (const candidate of candidates) {
+              matchedDates.add(candidate.publishedAt);
+            }
           } catch {
             // A single unreadable response must not interrupt the Reel extraction.
           }
