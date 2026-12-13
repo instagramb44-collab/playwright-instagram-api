@@ -455,6 +455,26 @@ async function refreshJobProgress(jobId, userId) {
   return { ...job, status, completed_items: completed, failed_items: failed };
 }
 
+async function syncRecoveredPubRunSharedState(item, status, errorMessage) {
+  const job = await fetchJob(item.job_id, item.user_id);
+  const metadata = job?.request_metadata?.item_metadata?.[item.normalized_url];
+  if (!metadata?.analysisId || !metadata?.shortcode) return;
+
+  const { updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
+  const targets = metadata.analysisTargets?.length
+    ? metadata.analysisTargets
+    : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+  const method = item.item_type === "published_date_fast" ? "fast" : "slow";
+
+  for (const target of targets) {
+    await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
+      status,
+      method,
+      ...(errorMessage ? { error: errorMessage } : {})
+    });
+  }
+}
+
 async function recoverExpiredItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
@@ -472,6 +492,11 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
       locked_by: null,
       error_message: "The previous API process stopped before this Reel finished."
     });
+    await syncRecoveredPubRunSharedState(
+      { ...item, item_type: "published_date" },
+      retry ? "waiting" : "failed",
+      retry ? null : "The previous API process stopped before this Reel finished."
+    ).catch(error => console.warn("[Pub Run] Unable to synchronize recovered Reel status:", error.message));
     await refreshJobProgress(item.job_id, item.user_id);
   }
   return expired.length;
@@ -493,6 +518,11 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
       locked_by: null,
       error_message: "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
     });
+    await syncRecoveredPubRunSharedState(
+      { ...item, item_type: "published_date_fast" },
+      "failed",
+      "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
+    ).catch(error => console.warn("[Pub Run Fast] Unable to synchronize recovered Reel status:", error.message));
     await refreshJobProgress(item.job_id, item.user_id);
   }
   return expired.length;
