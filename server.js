@@ -23,6 +23,7 @@ const {
   fetchTaskForUser,
   fetchRecentTasksForUser,
   fetchRecentFastTasksForUser,
+  fetchRecentResearchTasksForUser,
   prepareFastTaskSlowFallback,
   cancelTask
 } = require("./services/scraperTaskStore");
@@ -182,9 +183,9 @@ app.post("/api/tasks/pub-run-fast", requireSupabaseUser, async (req, res, next) 
       const username = typeof submitted?.username === "string"
         ? submitted.username.trim().replace(/^@+/, "")
         : "";
-      const shortcode = typeof submitted?.shortcode === "string"
-        ? submitted.shortcode.trim()
-        : "";
+      // The Reel URL is canonical. Older Competitor Analysis rows can contain
+      // truncated shortcode values (for example "g" or "f"); derive the
+      // shortcode from the validated URL instead of excluding those Reels.
       const analysisId = typeof submitted?.analysisId === "string"
         ? submitted.analysisId.trim()
         : "";
@@ -192,11 +193,10 @@ app.post("/api/tasks/pub-run-fast", requireSupabaseUser, async (req, res, next) 
       if (
         !parsed ||
         !/^[A-Za-z0-9._]{1,30}$/.test(username) ||
-        shortcode !== parsed.shortcode ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(analysisId)
       ) {
         return res.status(400).json({
-          error: "One or more selected Reels have invalid URL, username, shortcode, or analysis details.",
+          error: "One or more selected Reels have invalid URL, username, or analysis details.",
           code: "INVALID_PUB_RUN_FAST_ITEM"
         });
       }
@@ -205,7 +205,7 @@ app.post("/api/tasks/pub-run-fast", requireSupabaseUser, async (req, res, next) 
         inputUrl: submitted.reelUrl,
         normalizedUrl: parsed.normalizedUrl,
         username,
-        shortcode,
+        shortcode: parsed.shortcode,
         analysisId
       });
     }
@@ -247,7 +247,7 @@ app.post("/api/tasks/pub-run-fast/:taskId/run-failed-using-slow", requireSupabas
 app.get("/api/tasks", requireSupabaseUser, async (req, res, next) => {
   try {
     const type = typeof req.query.type === "string" ? req.query.type : "pub_run";
-    if (!["pub_run", "pub_run_fast"].includes(type)) {
+    if (!["pub_run", "pub_run_fast", "pub_run_all"].includes(type)) {
       return res.status(400).json({ error: "Unsupported task type." });
     }
     const requestedLimit = Number.parseInt(req.query.limit, 10);
@@ -256,7 +256,9 @@ app.get("/api/tasks", requireSupabaseUser, async (req, res, next) => {
       : 20;
     const tasks = type === "pub_run_fast"
       ? await fetchRecentFastTasksForUser(req.user.id, limit)
-      : await fetchRecentTasksForUser(req.user.id, limit);
+      : type === "pub_run_all"
+        ? await fetchRecentResearchTasksForUser(req.user.id, limit)
+        : await fetchRecentTasksForUser(req.user.id, limit);
     res.setHeader("Cache-Control", "no-store");
     return res.json({ items: tasks });
   } catch (error) {

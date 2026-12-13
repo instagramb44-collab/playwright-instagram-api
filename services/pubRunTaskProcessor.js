@@ -7,7 +7,7 @@ const {
   scrapeInstagramPublishedDateFast,
   closePublishedDateFastBrowserSession
 } = require("./instagramPublishedDateFastScraper");
-const { updateCompetitorReelPublishedAt } = require("./competitorAnalysisHistoryStore");
+const { updateCompetitorReelPublishedAt, updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
 const {
   claimNextPendingItem,
   claimNextPendingFastItem,
@@ -64,11 +64,21 @@ async function processClaimedItem(item) {
   }
 
   try {
+    const isFastItem = item.item_type === "published_date_fast";
+    const historyTargets = metadata.analysisTargets?.length
+      ? metadata.analysisTargets
+      : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+    const extractionMethod = isFastItem ? "fast" : "slow";
+    for (const target of historyTargets) {
+      await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
+        status: "processing",
+        method: extractionMethod
+      });
+    }
+
     if (!job.started_at) {
       await updateJob(job.id, job.user_id, { status: "processing", started_at: new Date().toISOString() });
     }
-
-    const isFastItem = item.item_type === "published_date_fast";
 
     // Both methods share the one Render Chromium slot. Close the other method's
     // idle context before switching engines so Fast and Slow never compete for memory.
@@ -90,13 +100,21 @@ async function processClaimedItem(item) {
     // A Fast miss is a real failed item, not a completed/unavailable result.
     // It is left for the user's explicit Run Failed Reels Using Slow action.
     if (isFastItem && (result.status !== "completed" || !result.publishedDate)) {
+      const errorMessage = (result.reason || "Fast extraction did not return a verified publication date.").slice(0, 500);
       await markItem(item.id, {
         status: "failed",
         processed_at: new Date().toISOString(),
         locked_at: null,
         locked_by: null,
-        error_message: (result.reason || "Fast extraction did not return a verified publication date.").slice(0, 500)
+        error_message: errorMessage
       });
+      for (const target of historyTargets) {
+        await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
+          status: "failed",
+          method: extractionMethod,
+          error: errorMessage
+        });
+      }
       return;
     }
 
@@ -125,6 +143,15 @@ async function processClaimedItem(item) {
         ? null
         : "Instagram did not provide a publication date."
     });
+    if (result.status !== "completed" || !result.publishedDate) {
+      for (const target of historyTargets) {
+        await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
+          status: isFastItem ? "failed" : "unavailable",
+          method: extractionMethod,
+          error: "Instagram did not provide a verified publication date."
+        });
+      }
+    }
   } catch (error) {
     const retry = shouldRetry(error, item.attempt_count, item.max_attempts);
     const message = (error?.message || "Pub Run failed.").slice(0, 500);
@@ -138,6 +165,21 @@ async function processClaimedItem(item) {
       locked_by: null,
       error_message: message
     });
+    const metadata = (await fetchJob(item.job_id, item.user_id))?.request_metadata?.item_metadata?.[item.normalized_url];
+    if (metadata?.analysisId && metadata?.shortcode) {
+      const historyTargets = metadata.analysisTargets?.length
+        ? metadata.analysisTargets
+        : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+      for (const target of historyTargets) {
+        await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
+          status: retry ? "waiting" : "failed",
+          method: item.item_type === "published_date_fast" ? "fast" : "slow",
+          error: retry ? null : message
+        }).catch(stateError => {
+          console.warn("[Pub Run] Unable to synchronize shared Reel status:", stateError.message);
+        });
+      }
+    }
     console.warn("[Pub Run] Reel task item failed", {
       jobId: item.job_id,
       itemId: item.id,

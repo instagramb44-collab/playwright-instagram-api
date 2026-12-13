@@ -45,6 +45,24 @@ function queryString(values) {
   return new URLSearchParams(values).toString();
 }
 
+async function syncQueuedPubRunSharedState(userId, itemMetadataMap, method) {
+  const { updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
+  for (const metadata of Object.values(itemMetadataMap || {})) {
+    if (!metadata?.analysisId || !metadata?.shortcode) continue;
+    const targets = metadata.analysisTargets?.length
+      ? metadata.analysisTargets
+      : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+    for (const target of targets) {
+      await updateCompetitorReelPubRunState(userId, target.analysisId, target.shortcode, {
+        status: "waiting",
+        method
+      }).catch(error => {
+        console.warn("[Pub Run] Unable to synchronize queued Reel status:", error.message);
+      });
+    }
+  }
+}
+
 async function createPubRunTask(userId, items) {
   if (!userId || !Array.isArray(items) || items.length === 0) {
     throw new Error("A verified user and at least one Pub Run item are required.");
@@ -136,6 +154,7 @@ async function createPubRunTask(userId, items) {
     throw error;
   }
 
+  await syncQueuedPubRunSharedState(userId, itemMetadata, "slow");
   return job;
 }
 
@@ -234,6 +253,7 @@ async function createPubRunFastTask(userId, items) {
     throw error;
   }
 
+  await syncQueuedPubRunSharedState(userId, itemMetadata, "fast");
   return job;
 }
 
@@ -297,6 +317,19 @@ async function fetchRecentFastTasksForUser(userId, limit = 20) {
     select: "id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,error_message,created_at,started_at,completed_at",
     user_id: "eq." + userId,
     job_type: "eq.pub_run_fast",
+    order: "created_at.desc",
+    limit: String(Math.min(50, Math.max(1, limit)))
+  }));
+  return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
+}
+
+// Combined history for the shared Reels Research dataset. This exposes both
+// execution methods without merging or mutating their individual task records.
+async function fetchRecentResearchTasksForUser(userId, limit = 20) {
+  const jobs = await platformRequest("scraper_jobs?" + queryString({
+    select: "id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,error_message,created_at,started_at,completed_at",
+    user_id: "eq." + userId,
+    job_type: "in.(pub_run,pub_run_fast)",
     order: "created_at.desc",
     limit: String(Math.min(50, Math.max(1, limit)))
   }));
@@ -442,10 +475,30 @@ async function refreshJobProgress(jobId, userId) {
   return { ...job, status, completed_items: completed, failed_items: failed };
 }
 
+async function syncRecoveredPubRunSharedState(item, status, errorMessage) {
+  const job = await fetchJob(item.job_id, item.user_id);
+  const metadata = job?.request_metadata?.item_metadata?.[item.normalized_url];
+  if (!metadata?.analysisId || !metadata?.shortcode) return;
+
+  const { updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
+  const targets = metadata.analysisTargets?.length
+    ? metadata.analysisTargets
+    : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+  const method = item.item_type === "published_date_fast" ? "fast" : "slow";
+
+  for (const target of targets) {
+    await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
+      status,
+      method,
+      ...(errorMessage ? { error: errorMessage } : {})
+    });
+  }
+}
+
 async function recoverExpiredItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
-    select: "id,job_id,user_id,attempt_count,max_attempts",
+    select: "id,job_id,user_id,normalized_url,item_type,attempt_count,max_attempts",
     status: "eq.processing",
     item_type: "eq.published_date",
     locked_at: "lt." + cutoff
@@ -459,6 +512,11 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
       locked_by: null,
       error_message: "The previous API process stopped before this Reel finished."
     });
+    await syncRecoveredPubRunSharedState(
+      { ...item, item_type: "published_date" },
+      retry ? "waiting" : "failed",
+      retry ? null : "The previous API process stopped before this Reel finished."
+    ).catch(error => console.warn("[Pub Run] Unable to synchronize recovered Reel status:", error.message));
     await refreshJobProgress(item.job_id, item.user_id);
   }
   return expired.length;
@@ -467,7 +525,7 @@ async function recoverExpiredItemLocks(olderThanMinutes = 5) {
 async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
-    select: "id,job_id,user_id",
+    select: "id,job_id,user_id,normalized_url,item_type",
     status: "eq.processing",
     item_type: "eq.published_date_fast",
     locked_at: "lt." + cutoff
@@ -480,6 +538,11 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
       locked_by: null,
       error_message: "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
     });
+    await syncRecoveredPubRunSharedState(
+      { ...item, item_type: "published_date_fast" },
+      "failed",
+      "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
+    ).catch(error => console.warn("[Pub Run Fast] Unable to synchronize recovered Reel status:", error.message));
     await refreshJobProgress(item.job_id, item.user_id);
   }
   return expired.length;
@@ -610,6 +673,7 @@ module.exports = {
   fetchTaskForUser,
   fetchRecentTasksForUser,
   fetchRecentFastTasksForUser,
+  fetchRecentResearchTasksForUser,
   claimNextPendingItem,
   claimNextPendingFastItem,
   markItem,
