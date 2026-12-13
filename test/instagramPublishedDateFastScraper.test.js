@@ -5,7 +5,7 @@ const {
   closePublishedDateFastBrowserSession
 } = require("../services/instagramPublishedDateFastScraper");
 
-function createHarness({ payload, storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
+function createHarness({ payload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0 };
   let currentUrl = "https://www.instagram.com/reel/Target123/";
   let responseHandler;
@@ -20,7 +20,7 @@ function createHarness({ payload, storageState = { cookies: [] }, responseStatus
       if (payload && responseHandler) {
         responseHandler({
           url: () => "https://www.instagram.com/graphql/query/",
-          allHeaders: async () => ({ "content-type": "application/json" }),
+          allHeaders: async () => ({ "content-type": contentType }),
           text: async () => JSON.stringify(payload),
           status: () => 200,
           request: () => ({ resourceType: () => "xhr" })
@@ -137,4 +137,30 @@ test("releases the browser session after a navigation timeout", async () => {
   assert.equal(calls.contextClosed, 1);
   assert.equal(calls.browserClosed, 1);
   assert.equal(calls.released, 1);
+});
+
+
+test("accepts text/plain Instagram JSON and the additional timestamp fields used by local Fast", async () => {
+  const { scraper, cleanup } = createHarness({
+    contentType: "text/plain; charset=utf-8",
+    payload: {
+      data: {
+        media: [{
+          code: "Target123",
+          published_at: "2026-12-08T10:30:00.000Z",
+          padding: "x".repeat(1600000)
+        }]
+      }
+    }
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "completed");
+  assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
+  assert.equal(result.extractionSource, "FAST");
 });
