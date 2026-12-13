@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/reel-live-browser-streaming
+      - feature/reels-research-fast-backend
       - fix/platform-auth-sessions-ownership
       - fix/pub-run-exact-reel-timestamp-fallback
       - fix/pub-run-exact-reel-timestamp-render
@@ -30,3 +31,15 @@ jobs:
         run: npm ci
       - name: Run tests
         run: npm test
+
+      - name: Check changed JavaScript syntax
+        run: |
+          for file in \
+            server.js \
+            services/scraperTaskStore.js \
+            services/pubRunTaskProcessor.js \
+            services/instagramPublishedDateFastScraper.js \
+            test/instagramPublishedDateFastScraper.test.js
+          do
+            node --check "$file"
+          done
