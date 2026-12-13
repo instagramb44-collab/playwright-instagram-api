@@ -19,8 +19,11 @@ const { saveCreatorLookupHistory, fetchCreatorLookupHistory } = require("./servi
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
 const {
   createPubRunTask,
+  createPubRunFastTask,
   fetchTaskForUser,
   fetchRecentTasksForUser,
+  fetchRecentFastTasksForUser,
+  prepareFastTaskSlowFallback,
   cancelTask
 } = require("./services/scraperTaskStore");
 const {
@@ -158,17 +161,102 @@ app.post("/api/tasks/pub-run", requireSupabaseUser, async (req, res, next) => {
   }
 });
 
+
+// Create a Fast Pub Run using the same durable Platform Supabase task/result tables.
+// Fast items are separate queue item types; the existing Slow extraction route is unchanged.
+app.post("/api/tasks/pub-run-fast", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const submittedItems = req.body?.items;
+    if (!Array.isArray(submittedItems) || submittedItems.length === 0) {
+      return res.status(400).json({ error: "Select at least one Reel to run Fast Pub Run." });
+    }
+    if (submittedItems.length > 100) {
+      return res.status(400).json({ error: "Maximum 100 Reels allowed per Fast Pub Run task." });
+    }
+
+    const items = [];
+    for (const submitted of submittedItems) {
+      const parsed = typeof submitted?.reelUrl === "string"
+        ? validateReelUrl(submitted.reelUrl)
+        : null;
+      const username = typeof submitted?.username === "string"
+        ? submitted.username.trim().replace(/^@+/, "")
+        : "";
+      const shortcode = typeof submitted?.shortcode === "string"
+        ? submitted.shortcode.trim()
+        : "";
+      const analysisId = typeof submitted?.analysisId === "string"
+        ? submitted.analysisId.trim()
+        : "";
+
+      if (
+        !parsed ||
+        !/^[A-Za-z0-9._]{1,30}$/.test(username) ||
+        shortcode !== parsed.shortcode ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(analysisId)
+      ) {
+        return res.status(400).json({
+          error: "One or more selected Reels have invalid URL, username, shortcode, or analysis details.",
+          code: "INVALID_PUB_RUN_FAST_ITEM"
+        });
+      }
+
+      items.push({
+        inputUrl: submitted.reelUrl,
+        normalizedUrl: parsed.normalizedUrl,
+        username,
+        shortcode,
+        analysisId
+      });
+    }
+
+    const job = await createPubRunFastTask(req.user.id, items);
+    const task = await fetchTaskForUser(job.id, req.user.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(202).json(task);
+    wakePubRunTaskProcessor();
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Convert only failed Fast items to the existing Slow queue, preserving their
+// item IDs so the eventual scraper_results upsert does not create a second row.
+app.post("/api/tasks/pub-run-fast/:taskId/run-failed-using-slow", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const result = await prepareFastTaskSlowFallback(req.params.taskId, req.user.id);
+    if (!result) return res.status(404).json({ error: "Fast Pub Run task not found." });
+    if (result.notReady) {
+      return res.status(409).json({ error: "Fast extraction is still running. Wait until it finishes before starting Slow fallback." });
+    }
+    if (!result.converted) {
+      return res.status(409).json({ error: "There are no failed Fast Reels available for Slow fallback." });
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      converted: result.converted,
+      task: result.task
+    });
+    wakePubRunTaskProcessor();
+  } catch (error) {
+    return next(error);
+  }
+});
+
 app.get("/api/tasks", requireSupabaseUser, async (req, res, next) => {
   try {
     const type = typeof req.query.type === "string" ? req.query.type : "pub_run";
-    if (type !== "pub_run") {
+    if (!["pub_run", "pub_run_fast"].includes(type)) {
       return res.status(400).json({ error: "Unsupported task type." });
     }
     const requestedLimit = Number.parseInt(req.query.limit, 10);
     const limit = Number.isInteger(requestedLimit) && requestedLimit > 0
       ? Math.min(requestedLimit, 50)
       : 20;
-    const tasks = await fetchRecentTasksForUser(req.user.id, limit);
+    const tasks = type === "pub_run_fast"
+      ? await fetchRecentFastTasksForUser(req.user.id, limit)
+      : await fetchRecentTasksForUser(req.user.id, limit);
     res.setHeader("Cache-Control", "no-store");
     return res.json({ items: tasks });
   } catch (error) {
