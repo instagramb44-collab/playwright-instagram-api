@@ -43,10 +43,14 @@ function getOwnedSession(sessionId, userId) {
     closeSession(sessionId).catch(() => {});
     return null;
   }
-  // Frame polling and user input refresh the idle timeout. A browser that is
-  // genuinely being used stays available; an abandoned login is reclaimed.
-  session.lastActivityAt = Date.now();
+  // Reading frames must not refresh the idle timeout: the frontend polls
+  // screenshots continuously, even when the user has abandoned a CAPTCHA.
+  // Only actual user input below counts as activity.
   return session;
+}
+
+function markSessionActivity(session) {
+  session.lastActivityAt = Date.now();
 }
 
 async function startLoginSession(userId) {
@@ -225,6 +229,7 @@ async function sendInput(sessionId, userId, input) {
       throw error;
     }
     await session.page.mouse.click(x, y);
+    markSessionActivity(session);
     return true;
   }
 
@@ -236,6 +241,7 @@ async function sendInput(sessionId, userId, input) {
     }
     // Never log typed text: it may contain an Instagram password.
     await session.page.keyboard.type(input.text);
+    markSessionActivity(session);
     return true;
   }
 
@@ -251,6 +257,7 @@ async function sendInput(sessionId, userId, input) {
       throw error;
     }
     await session.page.keyboard.press(input.key);
+    markSessionActivity(session);
     return true;
   }
 
@@ -262,6 +269,7 @@ async function sendInput(sessionId, userId, input) {
       throw error;
     }
     await session.page.mouse.wheel(0, deltaY);
+    markSessionActivity(session);
     return true;
   }
 
