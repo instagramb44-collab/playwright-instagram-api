@@ -22,6 +22,7 @@ function createHarness({ payload, contentType = "application/json", storageState
       if (payload && responseHandler) {
         responseHandler({
           url: () => "https://www.instagram.com/graphql/query/",
+          headers: () => ({ "content-type": contentType }),
           allHeaders: async () => ({ "content-type": contentType }),
           text: async () => JSON.stringify(payload),
           status: () => 200,
