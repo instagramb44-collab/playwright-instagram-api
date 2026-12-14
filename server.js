@@ -3,6 +3,7 @@ const http = require("node:http");
 const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
+const { createPairing, getPairingStatus, acceptPairing } = require("./services/instagramLocalHelperPairing");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
 const { scrapeInstagramPublishedDate } = require("./services/instagramPublishedDateScraper");
 const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
@@ -300,6 +301,40 @@ app.get("/api/instagram/connection", requireSupabaseUser, async (req, res, next)
     });
   } catch (error) {
     next(error);
+  }
+});
+
+// Create a five-minute, single-use pairing code for the signed-in ReelData user.
+app.post("/api/instagram/local-helper/pairing", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const pairing = await createPairing(req.user.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(201).json(pairing);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/instagram/local-helper/pairing/:pairingId", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const pairing = await getPairingStatus(req.params.pairingId, req.user.id);
+    if (!pairing) return res.status(404).json({ error: "Pairing not found." });
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ status: pairing.status, expiresAt: pairing.expires_at });
+  } catch (error) { return next(error); }
+});
+// The one-time pairing code is the helper's narrowly-scoped proof of user intent.
+app.post("/api/instagram/local-helper/complete", async (req, res, next) => {
+  try {
+    const { pairingCode, storageState } = req.body || {};
+    if (JSON.stringify(storageState || {}).length > 800000) {
+      return res.status(413).json({ error: "Browser session payload is too large." });
+    }
+    await acceptPairing(pairingCode, storageState);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ status: "connected" });
+  } catch (error) {
+    return next(error);
   }
 });
 
