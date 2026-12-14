@@ -289,7 +289,7 @@ function createInstagramPublishedDateFastScraper({
           try {
             const responseUrl = response.url();
             if (!responseUrl.includes("instagram.com")) return;
-            if (!/graphql|api\\/v1|media|reel/i.test(responseUrl)) return;
+            if (!/graphql|api\/v1|media|reel/i.test(responseUrl)) return;
 
             const parsedResponseUrl = new URL(responseUrl);
             if (
