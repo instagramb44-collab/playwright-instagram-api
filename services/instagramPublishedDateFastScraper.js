@@ -101,11 +101,11 @@ async function findFastDomPublishedTimestamp(page) {
       .filter(value => typeof value === "string" && value.trim())
   ).catch(() => []);
 
-  const normalized = [...new Set(nonCommentTimestamps
+  const normalized = nonCommentTimestamps
     .map(value => normalizeFastTimestamp(value))
-    .filter(Boolean))];
+    .filter(Boolean);
 
-  if (normalized.length === 1 && nonCommentTimestamps.length >= 2) {
+  if (normalized.length === 2 && normalized[0] === normalized[1]) {
     return { publishedAt: normalized[0], source: "FAST_DOM_DUPLICATE_PAIR" };
   }
 
@@ -428,16 +428,6 @@ function createInstagramPublishedDateFastScraper({
         timestampFields: FAST_TIMESTAMP_FIELDS
       });
 
-      let domTimestamp = null;
-      if (matchedDates.size === 0) {
-        domTimestamp = await findFastDomPublishedTimestamp(page);
-        if (domTimestamp) {
-          console.info("[Published Date Fast] publication date recovered from exact Reel DOM", {
-            shortcode: targetShortcode,
-            source: domTimestamp.source
-          });
-        }
-      }
 
       const currentUrl = new URL(page.url());
       if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
@@ -457,6 +447,16 @@ function createInstagramPublishedDateFastScraper({
           "INSTAGRAM_REAUTH_REQUIRED",
           "Your Instagram connection needs attention. Reconnect your account and try again."
         );
+      }
+      let domTimestamp = null;
+      if (matchedDates.size === 0) {
+        domTimestamp = await findFastDomPublishedTimestamp(page);
+        if (domTimestamp) {
+          console.info("[Published Date Fast] publication date recovered from exact Reel DOM", {
+            shortcode: targetShortcode,
+            source: domTimestamp.source
+          });
+        }
       }
 
       if (matchedDates.size !== 1 && !domTimestamp) {
