@@ -322,6 +322,7 @@ async function completeLoginSession(sessionId, userId) {
   const session = getOwnedSession(sessionId, userId);
   if (!session || session.page.isClosed()) return false;
 
+  await logLoginDiagnostics(session, "finish-save");
   const cookies = await session.context.cookies("https://www.instagram.com");
   const hasSessionCookie = cookies.some(cookie => cookie.name === "sessionid" && cookie.value);
   if (!hasSessionCookie) return false;
