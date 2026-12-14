@@ -212,7 +212,7 @@ async function logLoginDiagnostics(session, trigger) {
   const { page, context } = session;
   if (!page || page.isClosed()) return;
 
-  const visible = async selector => page.locator(selector).first().isVisible().catch(() => false);
+  const visible = async selector => page.locator(selector).isVisible().catch(() => false);
   let hostname = "unknown";
   let pathname = "unknown";
   try {
