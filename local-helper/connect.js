@@ -18,13 +18,8 @@ function ask(question) {
 }
 
 async function main() {
-  const pairingCode = (process.env.REELDATA_PAIRING_CODE || process.argv[2] || "").trim();
-  if (!pairingCode) {
-    console.error("Missing pairing code. Start a connection in ReelData and run:");
-    console.error("  node local-helper/connect.js <PAIRING_CODE>");
-    process.exitCode = 1;
-    return;
-  }
+  const pairingCode = (process.env.REELDATA_PAIRING_CODE || process.argv[2] || await ask("Paste the one-time pairing code shown in ReelData: ")).trim();
+  if (!pairingCode) throw new Error("A one-time ReelData pairing code is required.");
 
   fs.mkdirSync(PROFILE_DIR, { recursive: true, mode: 0o700 });
   console.log("Opening the official Instagram website in a dedicated local Chrome profile.");
