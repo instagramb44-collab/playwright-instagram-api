@@ -69,7 +69,7 @@ async function acceptPairing(code, storageState) {
     } catch { return false; }
   });
   const allowedCookies = storageState.cookies.every((cookie) => {
-    const domain = String(cookie.domain || "").replace(/^\\./, "").toLowerCase();
+    const domain = String(cookie.domain || "").replace(/^\./, "").toLowerCase();
     return domain === "instagram.com" || domain.endsWith(".instagram.com");
   });
   if (!allowedOrigins || !allowedCookies) {
