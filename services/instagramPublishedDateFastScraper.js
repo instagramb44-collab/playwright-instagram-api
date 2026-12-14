@@ -2,8 +2,6 @@ const { chromium } = require("playwright");
 const { loadStorageState } = require("./instagramConnectionStore");
 const { acquireBrowserSlot } = require("./browserCapacity");
 const {
-  findExactReelPublishedTimestamp,
-  parseInstagramJsonResponseText,
   normalizePublishedDate
 } = require("./instagramPublishedDateScraper");
 
