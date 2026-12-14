@@ -123,9 +123,15 @@ async function startLoginSession(userId) {
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
         mainDocumentStatus = response.status();
         let hostname = "unknown";
-        try { hostname = new URL(response.url()).hostname; } catch {}
+        let pathname = "unknown";
+        try {
+          const responseUrl = new URL(response.url());
+          hostname = responseUrl.hostname;
+          pathname = responseUrl.pathname;
+        } catch {}
         console.info("[Instagram browser] main document response", {
           hostname,
+          pathname,
           status: mainDocumentStatus
         });
       }
@@ -200,6 +206,44 @@ async function startLoginSession(userId) {
   }
 }
 
+// Log authentication state only; never inspect or emit input values, page text,
+ // cookie values, query strings, or authentication tokens.
+async function logLoginDiagnostics(session, trigger) {
+  const { page, context } = session;
+  if (!page || page.isClosed()) return;
+
+  const visible = async selector => page.locator(selector).first().isVisible().catch(() => false);
+  let hostname = "unknown";
+  let pathname = "unknown";
+  try {
+    const current = new URL(page.url());
+    hostname = current.hostname;
+    pathname = current.pathname;
+  } catch {}
+
+  const [usernameField, passwordField, otpField, challengeField, captchaFrame] = await Promise.all([
+    visible('input[name="username"]'),
+    visible('input[name="password"]'),
+    visible('input[autocomplete="one-time-code"], input[name*="verification" i], input[name*="otp" i]'),
+    visible('input[name*="challenge" i], input[name*="security" i]'),
+    page.locator('iframe[src*="captcha" i], iframe[title*="captcha" i]').count().then(count => count > 0).catch(() => false)
+  ]);
+  const cookies = await context.cookies("https://www.instagram.com").catch(() => []);
+  const hasSessionCookie = cookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value));
+
+  console.info("[Instagram browser] authentication state", {
+    trigger,
+    hostname,
+    pathname,
+    usernameField,
+    passwordField,
+    otpField,
+    challengeField,
+    captchaFrame,
+    hasSessionCookie
+  });
+}
+
 async function getFrame(sessionId, userId) {
   const session = getOwnedSession(sessionId, userId);
   if (!session) return null;
@@ -215,6 +259,7 @@ async function sendInput(sessionId, userId, input) {
   if (!session || session.page.isClosed()) return false;
 
   const { action } = input || {};
+  const logAfterInteraction = async () => logLoginDiagnostics(session, action);
   if (action === "click") {
     const x = Number(input.x);
     const y = Number(input.y);
@@ -225,6 +270,7 @@ async function sendInput(sessionId, userId, input) {
       throw error;
     }
     await session.page.mouse.click(x, y);
+    await logAfterInteraction();
     return true;
   }
 
@@ -236,6 +282,7 @@ async function sendInput(sessionId, userId, input) {
     }
     // Never log typed text: it may contain an Instagram password.
     await session.page.keyboard.type(input.text);
+    await logAfterInteraction();
     return true;
   }
 
@@ -251,6 +298,7 @@ async function sendInput(sessionId, userId, input) {
       throw error;
     }
     await session.page.keyboard.press(input.key);
+    await logAfterInteraction();
     return true;
   }
 
@@ -262,6 +310,7 @@ async function sendInput(sessionId, userId, input) {
       throw error;
     }
     await session.page.mouse.wheel(0, deltaY);
+    await logAfterInteraction();
     return true;
   }
 
@@ -274,6 +323,7 @@ async function completeLoginSession(sessionId, userId) {
   const session = getOwnedSession(sessionId, userId);
   if (!session || session.page.isClosed()) return false;
 
+  await logLoginDiagnostics(session, "finish-save");
   const cookies = await session.context.cookies("https://www.instagram.com");
   const hasSessionCookie = cookies.some(cookie => cookie.name === "sessionid" && cookie.value);
   if (!hasSessionCookie) return false;
