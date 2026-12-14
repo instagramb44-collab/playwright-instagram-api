@@ -22,6 +22,7 @@ function createHarness({ payload, contentType = "application/json", storageState
       if (payload && responseHandler) {
         responseHandler({
           url: () => "https://www.instagram.com/graphql/query/",
+          headers: () => ({ "content-type": contentType }),
           allHeaders: async () => ({ "content-type": contentType }),
           text: async () => JSON.stringify(payload),
           status: () => 200,
@@ -208,4 +209,27 @@ test("finds the exact shortcode across every timestamp field used by local Fast"
       publishedAt: "2026-12-08T10:30:00.000Z"
     }]);
   }
+});
+
+test("matches an exact Reel object nested deeper than the former recursion limit", () => {
+  let payload = { code: "Target123", taken_at: 1796725800 };
+  for (let index = 0; index < 40; index += 1) payload = { nested: payload };
+
+  assert.deepEqual(
+    findExactReelFastTimestamps(payload, "Target123"),
+    [{ field: "taken_at", publishedAt: "2026-12-08T10:30:00.000Z" }]
+  );
+});
+
+test("searches arrays beyond the former 2,000-item limit", () => {
+  const media = Array.from({ length: 2001 }, (_, index) => ({
+    code: `Other${index}`,
+    taken_at: 1790000000
+  }));
+  media.push({ code: "Target123", taken_at: 1796725800 });
+
+  assert.deepEqual(
+    findExactReelFastTimestamps({ data: { media } }, "Target123"),
+    [{ field: "taken_at", publishedAt: "2026-12-08T10:30:00.000Z" }]
+  );
 });
