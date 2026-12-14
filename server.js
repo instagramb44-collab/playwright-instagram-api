@@ -3,6 +3,7 @@ const http = require("node:http");
 const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
+const { createPairing, acceptPairing } = require("./services/instagramLocalHelperPairing");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
 const { loadStorageState } = require("./services/instagramConnectionStore");
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
@@ -83,6 +84,32 @@ app.get("/api/instagram/connection", requireSupabaseUser, async (req, res, next)
     });
   } catch (error) {
     next(error);
+  }
+});
+
+// Create a five-minute, single-use pairing code for the signed-in ReelData user.
+app.post("/api/instagram/local-helper/pairing", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const pairing = await createPairing(req.user.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(201).json(pairing);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// The one-time pairing code is the helper's narrowly-scoped proof of user intent.
+app.post("/api/instagram/local-helper/complete", async (req, res, next) => {
+  try {
+    const { pairingCode, storageState } = req.body || {};
+    if (JSON.stringify(storageState || {}).length > 800000) {
+      return res.status(413).json({ error: "Browser session payload is too large." });
+    }
+    await acceptPairing(pairingCode, storageState);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ status: "connected" });
+  } catch (error) {
+    return next(error);
   }
 });
 
