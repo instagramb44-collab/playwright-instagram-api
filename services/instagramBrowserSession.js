@@ -207,7 +207,7 @@ async function startLoginSession(userId) {
 }
 
 // Log authentication state only; never inspect or emit input values, page text,
- // cookie values, query strings, or authentication tokens.
+// cookie values, query strings, or authentication tokens.
 async function logLoginDiagnostics(session, trigger) {
   const { page, context } = session;
   if (!page || page.isClosed()) return;
@@ -226,7 +226,7 @@ async function logLoginDiagnostics(session, trigger) {
     visible('input[name="password"]'),
     visible('input[autocomplete="one-time-code"], input[name*="verification" i], input[name*="otp" i]'),
     visible('input[name*="challenge" i], input[name*="security" i]'),
-    page.locator('iframe[src*="captcha" i], iframe[title*="captcha" i]').count().then(count => count > 0).catch(() => false)
+    visible('iframe[src*="captcha" i], iframe[title*="captcha" i]')
   ]);
   const cookies = await context.cookies("https://www.instagram.com").catch(() => []);
   const hasSessionCookie = cookies.some(cookie => cookie.name === "sessionid" && Boolean(cookie.value));
