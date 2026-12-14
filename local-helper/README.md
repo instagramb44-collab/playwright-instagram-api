@@ -12,7 +12,7 @@ This helper opens the real Instagram website in a dedicated Chrome profile on th
 ## One-time installation
 1. Keep the backend repository in a stable folder on your Windows PC.
 2. Open PowerShell in the repository's `local-helper` folder.
-3. Run `.install.ps1` once. This registers the `reeldata-helper://` protocol for your Windows user.
+3. Run `install.ps1` once. This registers the `reeldata-helper://` protocol for your Windows user.
 4. In ReelData, click **Start Official Instagram Connection**. If Windows asks whether to open ReelData Local Helper, allow it.
 5. Paste the one-time pairing code shown in ReelData into the helper window.
 6. Sign in on the official Instagram page in the opened Chrome window, including OTP/security prompts.
