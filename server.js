@@ -3,7 +3,7 @@ const http = require("node:http");
 const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
-const { createPairing, acceptPairing } = require("./services/instagramLocalHelperPairing");
+const { createPairing, getPairingStatus, acceptPairing } = require("./services/instagramLocalHelperPairing");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
 const { loadStorageState } = require("./services/instagramConnectionStore");
 const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLookupWebSocket } = require("./services/instagramReelLookupSession");
@@ -98,7 +98,7 @@ app.post("/api/instagram/local-helper/pairing", requireSupabaseUser, async (req,
   }
 });
 
-// The one-time pairing code is the helper's narrowly-scoped proof of user intent.
+app.get("/api/instagram/local-helper/pairing/:pairingId", requireSupabaseUser, async (req, res, next) => {\n  try {\n    const pairing = await getPairingStatus(req.params.pairingId, req.user.id);\n    if (!pairing) return res.status(404).json({ error: "Pairing not found." });\n    res.setHeader("Cache-Control", "no-store");\n    return res.json({ status: pairing.status, expiresAt: pairing.expires_at });\n  } catch (error) { return next(error); }\n});\n\n// The one-time pairing code is the helper's narrowly-scoped proof of user intent.
 app.post("/api/instagram/local-helper/complete", async (req, res, next) => {
   try {
     const { pairingCode, storageState } = req.body || {};
