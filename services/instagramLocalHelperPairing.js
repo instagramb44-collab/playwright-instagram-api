@@ -37,20 +37,19 @@ async function createPairing(userId) {
   if (!userId) throw new Error("A verified user is required.");
   const code = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-  await db("instagram_local_pairings", {
+  const inserted = await db("instagram_local_pairings", {
     method: "POST",
-    headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({
-      user_id: userId,
-      code_hash: hashCode(code),
-      status: "pending",
-      expires_at: expiresAt
-    })
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ user_id: userId, code_hash: hashCode(code), status: "pending", expires_at: expiresAt })
   });
   return { pairingId: inserted?.[0]?.id, pairingCode: code, expiresAt };
 }
 
-async function getPairingStatus(pairingId, userId) {\n  const rows = await db(\n    "instagram_local_pairings?select=status,expires_at&id=eq." + encodeURIComponent(pairingId) + "&user_id=eq." + encodeURIComponent(userId) + "&limit=1"\n  );\n  return rows[0] || null;\n}\n\nasync function acceptPairing(code, storageState) {
+async function getPairingStatus(pairingId, userId) {
+  const rows = await db("instagram_local_pairings?select=status,expires_at&id=eq." + encodeURIComponent(pairingId) + "&user_id=eq." + encodeURIComponent(userId) + "&limit=1");
+  return rows[0] || null;
+}
+async function acceptPairing(code, storageState) {
   if (typeof code !== "string" || code.length < 40 || code.length > 100) {
     const error = new Error("Invalid or expired pairing code.");
     error.status = 400;
@@ -63,7 +62,22 @@ async function getPairingStatus(pairingId, userId) {\n  const rows = await db(\n
     throw error;
   }
 
-  const allowedOrigins = storageState.origins.every((entry) => {\n    try {\n      const host = new URL(entry.origin).hostname.toLowerCase();\n      return host === "instagram.com" || host.endsWith(".instagram.com");\n    } catch { return false; }\n  });\n  const allowedCookies = storageState.cookies.every((cookie) => {\n    const domain = String(cookie.domain || "").replace(/^\\./, "").toLowerCase();\n    return domain === "instagram.com" || domain.endsWith(".instagram.com");\n  });\n  if (!allowedOrigins || !allowedCookies) {\n    const error = new Error("The helper may transfer Instagram-domain browser data only.");\n    error.status = 400;\n    throw error;\n  }\n\n  const codeHash = hashCode(code);
+  const allowedOrigins = storageState.origins.every((entry) => {
+    try {
+      const host = new URL(entry.origin).hostname.toLowerCase();
+      return host === "instagram.com" || host.endsWith(".instagram.com");
+    } catch { return false; }
+  });
+  const allowedCookies = storageState.cookies.every((cookie) => {
+    const domain = String(cookie.domain || "").replace(/^\\./, "").toLowerCase();
+    return domain === "instagram.com" || domain.endsWith(".instagram.com");
+  });
+  if (!allowedOrigins || !allowedCookies) {
+    const error = new Error("The helper may transfer Instagram-domain browser data only.");
+    error.status = 400;
+    throw error;
+  }
+  const codeHash = hashCode(code);
   const rows = await db(
     `instagram_local_pairings?select=id,user_id,status,expires_at&code_hash=eq.${encodeURIComponent(codeHash)}&status=eq.pending&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&limit=1`
   );
