@@ -86,27 +86,34 @@ async function findFastDomPublishedTimestamp(page) {
     // Some Reel layouts expose the publication time without a clickable video.
   }
 
-  const firstDatetime = await page.locator("time").first()
-    .getAttribute("datetime")
-    .catch(() => null);
-  const firstTimestamp = firstDatetime ? normalizeFastTimestamp(firstDatetime) : null;
-  if (firstTimestamp) {
-    return { publishedAt: firstTimestamp, source: "FAST_DOM" };
+  try {
+    const firstDatetime = await page.locator("time").first()
+      .getAttribute("datetime");
+    const firstTimestamp = firstDatetime ? normalizeFastTimestamp(firstDatetime) : null;
+    if (firstTimestamp) {
+      return { publishedAt: firstTimestamp, source: "FAST_DOM" };
+    }
+  } catch {
+    // Continue to the strict fallback when the first time element is unavailable.
   }
 
-  const nonCommentTimestamps = await page.locator("time[datetime]").evaluateAll(elements =>
-    elements
-      .filter(element => !element.closest('a[href*="/c/"]'))
-      .map(element => element.getAttribute("datetime"))
-      .filter(value => typeof value === "string" && value.trim())
-  ).catch(() => []);
+  try {
+    const nonCommentTimestamps = await page.locator("time[datetime]").evaluateAll(elements =>
+      elements
+        .filter(element => !element.closest('a[href*="/c/"]'))
+        .map(element => element.getAttribute("datetime"))
+        .filter(value => typeof value === "string" && value.trim())
+    );
 
-  const normalized = nonCommentTimestamps
-    .map(value => normalizeFastTimestamp(value))
-    .filter(Boolean);
+    const normalized = nonCommentTimestamps
+      .map(value => normalizeFastTimestamp(value))
+      .filter(Boolean);
 
-  if (normalized.length === 2 && normalized[0] === normalized[1]) {
-    return { publishedAt: normalized[0], source: "FAST_DOM_DUPLICATE_PAIR" };
+    if (normalized.length === 2 && normalized[0] === normalized[1]) {
+      return { publishedAt: normalized[0], source: "FAST_DOM_DUPLICATE_PAIR" };
+    }
+  } catch {
+    // DOM is only a fallback; preserve the existing unavailable result.
   }
 
   return null;
