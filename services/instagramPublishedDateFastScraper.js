@@ -38,12 +38,12 @@ function normalizeFastTimestamp(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-function findExactReelFastTimestamps(data, shortcode, matches = [], depth = 0) {
-  if (!data || typeof data !== "object" || depth > 32) return matches;
+function findExactReelFastTimestamps(data, shortcode, matches = []) {
+  if (!data || typeof data !== "object") return matches;
 
   if (Array.isArray(data)) {
-    for (const item of data.slice(0, 2000)) {
-      findExactReelFastTimestamps(item, shortcode, matches, depth + 1);
+    for (const item of data) {
+      findExactReelFastTimestamps(item, shortcode, matches);
     }
     return matches;
   }
@@ -59,7 +59,7 @@ function findExactReelFastTimestamps(data, shortcode, matches = [], depth = 0) {
 
   for (const value of Object.values(data)) {
     if (value && typeof value === "object") {
-      findExactReelFastTimestamps(value, shortcode, matches, depth + 1);
+      findExactReelFastTimestamps(value, shortcode, matches);
     }
   }
   return matches;
@@ -289,16 +289,18 @@ function createInstagramPublishedDateFastScraper({
 
         const task = (async () => {
           try {
-            const responseUrl = new URL(response.url());
+            const responseUrl = response.url();
+            if (!responseUrl.includes("instagram.com")) return;
+            if (!/graphql|api\\/v1|media|reel/i.test(responseUrl)) return;
+
+            const parsedResponseUrl = new URL(responseUrl);
             if (
-              responseUrl.hostname !== "instagram.com" &&
-              responseUrl.hostname !== "www.instagram.com" &&
-              !responseUrl.hostname.endsWith(".instagram.com")
+              parsedResponseUrl.hostname !== "instagram.com" &&
+              parsedResponseUrl.hostname !== "www.instagram.com" &&
+              !parsedResponseUrl.hostname.endsWith(".instagram.com")
             ) return;
 
-            if (!/graphql|api\/v1|reel|media/i.test(responseUrl.pathname)) return;
-
-            const headers = await response.allHeaders().catch(() => ({}));
+            const headers = response.headers();
             const contentType = String(headers["content-type"] || "").split(";")[0];
             if (!/json|javascript|text\/plain/i.test(contentType)) return;
 
@@ -316,8 +318,11 @@ function createInstagramPublishedDateFastScraper({
 
             if (!responseText || responseText.length > MAX_RESPONSE_BYTES) return;
 
-            const payload = parseInstagramJsonResponseText(responseText);
-            if (!payload) {
+            let payload;
+            try {
+              // Match the proven local FAST script: parse the captured response body directly.
+              payload = JSON.parse(responseText);
+            } catch {
               responseDiagnostics.parseFailed += 1;
               return;
             }
