@@ -8,7 +8,7 @@ const VIEWPORT = { width: 1280, height: 800 };
 
 // Each user gets one interactive login session. Keep a small process-wide
 // ceiling because Chromium is memory-intensive on the Render Free instance.
-const DEFAULT_MAX_ACTIVE_SESSIONS = 1;
+const DEFAULT_MAX_ACTIVE_SESSIONS = 2;
 const configuredMax = Number.parseInt(process.env.MAX_ACTIVE_INSTAGRAM_SESSIONS || "", 10);
 const MAX_ACTIVE_SESSIONS =
   Number.isInteger(configuredMax) && configuredMax >= 1 && configuredMax <= 4
