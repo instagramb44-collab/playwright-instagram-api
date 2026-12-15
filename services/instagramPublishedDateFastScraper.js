@@ -401,6 +401,11 @@ function createInstagramPublishedDateFastScraper({
       page = await session.context.newPage();
 
       const blockedResourceDiagnostics = { image: 0, media: 0, font: 0 };
+      const unblockedResourceDiagnostics = { image: 0, media: 0, font: 0 };
+      // Temporary diagnostic exception is opt-in and limited to the two confirmed test Reels.
+      const diagnosticUnblockResources =
+        process.env.REELDATA_FAST_DIAGNOSTIC_UNBLOCK_RESOURCES === "true" &&
+        new Set(["DgXqRrANFnX", "DffSMDiIvY3"]).has(targetShortcode);
       const requestDiagnostics = {
         seen: 0,
         instagram: 0,
@@ -414,6 +419,10 @@ function createInstagramPublishedDateFastScraper({
         await page.route("**/*", route => {
           const resourceType = route.request().resourceType();
           if (["image", "media", "font"].includes(resourceType)) {
+            if (diagnosticUnblockResources) {
+              unblockedResourceDiagnostics[resourceType] += 1;
+              return route.continue();
+            }
             blockedResourceDiagnostics[resourceType] += 1;
             return route.abort();
           }
@@ -643,6 +652,8 @@ function createInstagramPublishedDateFastScraper({
           navigationResponse: navigationResponseSummary,
           requestDiagnostics,
           blockedResourceDiagnostics,
+          unblockedResourceDiagnostics,
+          diagnosticUnblockResources,
           ...responseDiagnostics,
           uniqueExactTimestamps: matchedDates.size,
           timestampFields: FAST_TIMESTAMP_FIELDS,
