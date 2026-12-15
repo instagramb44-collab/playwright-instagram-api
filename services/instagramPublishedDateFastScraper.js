@@ -56,6 +56,64 @@ function summarizeFastSessionState(storageState) {
   };
 }
 
+
+function safeGraphqlOperationLabel(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 120 || !/^[A-Za-z0-9_.$-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function summarizeGraphqlRequest(request, responseUrl) {
+  let operationLabel = null;
+  let operationLabelSource = null;
+  let requestFormat = "none";
+
+  const accept = (value, source) => {
+    const safe = safeGraphqlOperationLabel(value);
+    if (safe && !operationLabel) {
+      operationLabel = safe;
+      operationLabelSource = source;
+    }
+  };
+
+  try {
+    const url = new URL(responseUrl);
+    accept(url.searchParams.get("operationName"), "url-operationName");
+  } catch {}
+
+  let postData = null;
+  try {
+    if (typeof request.postData === "function") postData = request.postData();
+  } catch {}
+
+  if (typeof postData === "string" && postData.length > 0 && postData.length <= 65536) {
+    try {
+      const parsed = JSON.parse(postData);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        requestFormat = "json";
+        accept(parsed.operationName, "json-operationName");
+        accept(parsed.fb_api_req_friendly_name, "json-friendly-name");
+      }
+    } catch {
+      try {
+        const params = new URLSearchParams(postData);
+        if ([...params.keys()].length > 0) {
+          requestFormat = "form";
+          accept(params.get("operationName"), "form-operationName");
+          accept(params.get("fb_api_req_friendly_name"), "form-friendly-name");
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    graphqlOperationLabel: operationLabel,
+    graphqlOperationLabelSource: operationLabelSource,
+    graphqlRequestFormat: requestFormat
+  };
+}
+
 function summarizeFastPayloadShape(data, targetShortcode, limits = {}) {
   const maxNodes = limits.maxNodes || 2000;
   const maxSamples = limits.maxSamples || 12;
@@ -384,15 +442,8 @@ function createInstagramPublishedDateFastScraper({
               parseFailed: false,
               exactShortcodeMatchCount: 0
             };
-            if (/\/graphql(?:\/|$)/i.test(parsedResponseUrl.pathname)) {
-              try {
-                const postData = request.postDataJSON();
-                if (typeof postData?.operationName === "string") {
-                  summary.graphqlOperationName = postData.operationName.slice(0, 100);
-                }
-              } catch {
-                // Record only the operation name; never log GraphQL variables or payloads.
-              }
+            if (/graphql/i.test(parsedResponseUrl.pathname)) {
+              Object.assign(summary, summarizeGraphqlRequest(request, responseUrl));
             }
             if (responseSummaries.length < 40) responseSummaries.push(summary);
 
@@ -619,5 +670,6 @@ module.exports = {
   normalizeFastTimestamp,
   findExactReelFastTimestamps,
   summarizeFastPayloadShape,
-  summarizeFastSessionState
+  summarizeFastSessionState,
+  summarizeGraphqlRequest
 };
