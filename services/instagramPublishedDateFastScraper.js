@@ -290,9 +290,6 @@ function createInstagramPublishedDateFastScraper({
         const task = (async () => {
           try {
             const responseUrl = response.url();
-            if (!responseUrl.includes("instagram.com")) return;
-            if (!/graphql|api\/v1|media|reel/i.test(responseUrl)) return;
-
             const parsedResponseUrl = new URL(responseUrl);
             if (
               parsedResponseUrl.hostname !== "instagram.com" &&
@@ -300,11 +297,30 @@ function createInstagramPublishedDateFastScraper({
               !parsedResponseUrl.hostname.endsWith(".instagram.com")
             ) return;
 
+            // Instagram changes GraphQL/API endpoint paths frequently. Inspect
+            // bounded JSON-like responses from any Instagram endpoint rather
+            // than requiring the URL to contain a known keyword.
+            const request = response.request();
+            const requestResourceType = request.resourceType();
+            if (!["document", "fetch", "xhr"].includes(requestResourceType)) return;
+
             const headers = response.headers();
             const contentType = String(headers["content-type"] || "").split(";")[0];
-            if (!/json|javascript|text\/plain/i.test(contentType)) return;
+            if (!/json|javascript|text\\/plain/i.test(contentType)) return;
 
             responseDiagnostics.eligible += 1;
+            const summary = {
+              path: parsedResponseUrl.pathname.slice(0, 180),
+              status: response.status(),
+              method: typeof request.method === "function" ? request.method() : "unknown",
+              resourceType: requestResourceType,
+              contentType: contentType.slice(0, 80),
+              parsed: false,
+              parseFailed: false,
+              exactShortcodeMatchCount: 0
+            };
+            if (responseSummaries.length < 40) responseSummaries.push(summary);
+
             const declaredLength = Number(headers["content-length"] || 0);
             if (declaredLength > MAX_RESPONSE_BYTES) return;
 
