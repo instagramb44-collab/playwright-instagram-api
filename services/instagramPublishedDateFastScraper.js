@@ -545,3 +545,20 @@ function createInstagramPublishedDateFastScraper({
       if (page) await page.close().catch(() => {});
       if (session) releaseFastBrowserSession(session);
     }
+  };
+}
+
+const scrapeInstagramPublishedDateFast = createInstagramPublishedDateFastScraper({
+  chromium,
+  loadStorageState,
+  acquireBrowserSlot
+});
+
+module.exports = {
+  scrapeInstagramPublishedDateFast,
+  createInstagramPublishedDateFastScraper,
+  closePublishedDateFastBrowserSession,
+  normalizeFastTimestamp,
+  findExactReelFastTimestamps,
+  summarizeFastPayloadShape
+};
