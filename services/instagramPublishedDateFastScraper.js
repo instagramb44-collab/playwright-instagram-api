@@ -450,13 +450,20 @@ function createInstagramPublishedDateFastScraper({
         page.removeListener("response", onResponse);
       }
       await Promise.allSettled([...responseTasks]);
-      console.info("[Published Date Fast] Instagram response diagnostics", {
-        shortcode: targetShortcode,
-        ...responseDiagnostics,
-        uniqueExactTimestamps: matchedDates.size,
-        timestampFields: FAST_TIMESTAMP_FIELDS,
-        responseSummaries
-      });
+      // Serialize the already-redacted shape summaries so Render logs retain
+      // nested keys and paths instead of collapsing them to "[Object]".
+      // summarizeFastPayloadShape intentionally excludes raw values, cookies,
+      // IDs, captions, and timestamp values.
+      console.info(
+        "[Published Date Fast] Instagram response diagnostics",
+        JSON.stringify({
+          shortcode: targetShortcode,
+          ...responseDiagnostics,
+          uniqueExactTimestamps: matchedDates.size,
+          timestampFields: FAST_TIMESTAMP_FIELDS,
+          responseSummaries
+        })
+      );
 
       const currentUrl = new URL(page.url());
       if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
