@@ -407,3 +407,14 @@ test("summarizes Instagram navigation and GraphQL requests without query strings
   assert.equal(serialized.includes("privateValue"), false);
   assert.equal(serialized.includes("private-doc-id"), false);
 });
+
+
+test("resource unblock diagnostic is opt-in and limited to the two test Reels", () => {
+  const source = require("node:fs").readFileSync(
+    require.resolve("../services/instagramPublishedDateFastScraper"),
+    "utf8"
+  );
+  assert.match(source, /REELDATA_FAST_DIAGNOSTIC_UNBLOCK_RESOURCES === "true"/);
+  assert.match(source, /new Set\(\["DgXqRrANFnX", "DffSMDiIvY3"\]\)/);
+  assert.match(source, /unblockedResourceDiagnostics/);
+});
