@@ -37,6 +37,46 @@ function normalizeFastTimestamp(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function summarizeFastPayloadShape(data, targetShortcode, limits = {}) {
+  const maxNodes = limits.maxNodes || 2000;
+  const maxSamples = limits.maxSamples || 12;
+  const shortcodeFields = new Set(["code", "shortcode", "short_code"]);
+  const timestampFields = new Set([
+    "taken_at_timestamp", "taken_at", "published_at", "date_published",
+    "upload_date", "created_at", "timestamp", "created_time"
+  ]);
+  const summary = { nodeCount: 0, truncated: false, objectSamples: [], shortcodeFieldPaths: [], timestampFieldPaths: [], targetShortcodePresent: false };
+  function visit(value, path, depth) {
+    if (!value || typeof value !== "object") return;
+    if (summary.nodeCount >= maxNodes || depth > 40) { summary.truncated = true; return; }
+    summary.nodeCount += 1;
+    if (Array.isArray(value)) {
+      if (summary.objectSamples.length < maxSamples) summary.objectSamples.push({ path, kind: "array", length: value.length });
+      for (let index = 0; index < value.length; index += 1) {
+        visit(value[index], path + "[" + index + "]", depth + 1);
+        if (summary.nodeCount >= maxNodes) break;
+      }
+      return;
+    }
+    const keys = Object.keys(value);
+    if (summary.objectSamples.length < maxSamples) summary.objectSamples.push({ path, kind: "object", keys: keys.slice(0, 30), keyCount: keys.length });
+    for (const key of keys) {
+      const child = value[key];
+      const childPath = path ? path + "." + key : key;
+      if (shortcodeFields.has(key)) {
+        if (summary.shortcodeFieldPaths.length < 30) summary.shortcodeFieldPaths.push(childPath);
+        if (typeof child === "string" && child === targetShortcode) summary.targetShortcodePresent = true;
+      }
+      if (timestampFields.has(key) && summary.timestampFieldPaths.length < 30) {
+        summary.timestampFieldPaths.push({ path: childPath, valueType: child === null ? "null" : Array.isArray(child) ? "array" : typeof child });
+      }
+      if (child && typeof child === "object") visit(child, childPath, depth + 1);
+      if (summary.nodeCount >= maxNodes) { summary.truncated = true; break; }
+    }
+  }
+  visit(data, "$", 0);
+  return summary;
+}
 function findExactReelFastTimestamps(data, shortcode, matches = []) {
   if (!data || typeof data !== "object") return matches;
 
@@ -346,6 +386,7 @@ function createInstagramPublishedDateFastScraper({
             }
             responseDiagnostics.parsed += 1;
             summary.parsed = true;
+            summary.payloadShape = summarizeFastPayloadShape(payload, targetShortcode);
 
             // Use the same exact-shortcode object matching and timestamp fields
             // as the proven local Fast script. Never accept a nearby Reel's date.
@@ -511,5 +552,6 @@ module.exports = {
   createInstagramPublishedDateFastScraper,
   closePublishedDateFastBrowserSession,
   normalizeFastTimestamp,
-  findExactReelFastTimestamps
+  findExactReelFastTimestamps,
+  summarizeFastPayloadShape
 };
