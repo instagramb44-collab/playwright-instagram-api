@@ -23,7 +23,7 @@ function createHarness({ payload, rawResponseText, responseUrl = "https://www.in
     },
     goto: async () => {
       if (navigationError) throw navigationError;
-      if (payload && responseHandler) {
+      if ((payload || rawResponseText) && responseHandler) {
         responseHandler({
           url: () => responseUrl,
           headers: () => ({ "content-type": contentType }),
