@@ -7,15 +7,19 @@ const {
   findExactReelFastTimestamps
 } = require("../services/instagramPublishedDateFastScraper");
 
-function createHarness({ payload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError } = {}) {
-  const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0 };
+function createHarness({ payload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
+  const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, lateBodyReads: 0 };
   let currentUrl = "https://www.instagram.com/reel/Target123/";
   let responseHandler;
+  let pageClosed = false;
 
   const page = {
     route: async () => {},
     on: (event, handler) => {
       if (event === "response") responseHandler = handler;
+    },
+    off: (event, handler) => {
+      if (event === "response" && responseHandler === handler) responseHandler = null;
     },
     goto: async () => {
       if (navigationError) throw navigationError;
@@ -31,9 +35,23 @@ function createHarness({ payload, contentType = "application/json", storageState
       }
       return { status: () => responseStatus };
     },
-    waitForTimeout: async () => {},
+    waitForTimeout: async () => {
+      if (lateResponseAfterCapture) {
+        setImmediate(() => {
+          responseHandler?.({
+            url: () => "https://www.instagram.com/graphql/query/",
+            headers: () => ({ "content-type": "application/json" }),
+            text: async () => {
+              calls.lateBodyReads += 1;
+              if (pageClosed) throw new Error("response body read after page close");
+              return JSON.stringify({ data: { media: [{ code: "Target123", taken_at: 1796725800 }] } });
+            }
+          });
+        });
+      }
+    },
     url: () => currentUrl,
-    close: async () => {}
+    close: async () => { pageClosed = true; }
   };
 
   const browser = {
@@ -232,4 +250,19 @@ test("searches arrays beyond the former 2,000-item limit", () => {
     findExactReelFastTimestamps({ data: { media } }, "Target123"),
     [{ field: "taken_at", publishedAt: "2026-12-08T10:30:00.000Z" }]
   );
+});
+
+
+test("detaches response capture before page closure so late events cannot start unawaited body reads", async () => {
+  const { scraper, calls, cleanup } = createHarness({ lateResponseAfterCapture: true });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/"
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  await cleanup();
+
+  assert.equal(result.status, "unavailable");
+  assert.equal(calls.lateBodyReads, 0);
 });
