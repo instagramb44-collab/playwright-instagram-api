@@ -2,7 +2,8 @@ const { chromium } = require("playwright");
 const { loadStorageState } = require("./instagramConnectionStore");
 const { acquireBrowserSlot } = require("./browserCapacity");
 const {
-  normalizePublishedDate
+  normalizePublishedDate,
+  parseInstagramJsonResponseText
 } = require("./instagramPublishedDateScraper");
 
 const NAVIGATION_TIMEOUT_MS = 45000;
@@ -264,6 +265,7 @@ function createInstagramPublishedDateFastScraper({
       const responseTasks = [];
       const matchedDates = new Set();
       const responseDiagnostics = { seen: 0, eligible: 0, parsed: 0, parseFailed: 0, exactShortcodeMatched: 0, bodyReadFailed: 0 };
+      const responseSummaries = [];
       const bodyReadWaiters = [];
       let activeBodyReads = 0;
 
@@ -318,17 +320,21 @@ function createInstagramPublishedDateFastScraper({
 
             let payload;
             try {
-              // Match the proven local FAST script: parse the captured response body directly.
-              payload = JSON.parse(responseText);
+              // Accept Instagram's JSON response wrappers as well as plain JSON.
+              payload = parseInstagramJsonResponseText(responseText);
+              if (!payload) throw new Error("Instagram response was not parseable JSON");
             } catch {
               responseDiagnostics.parseFailed += 1;
+              summary.parseFailed = true;
               return;
             }
             responseDiagnostics.parsed += 1;
+            summary.parsed = true;
 
             // Use the same exact-shortcode object matching and timestamp fields
             // as the proven local Fast script. Never accept a nearby Reel's date.
             const candidates = findExactReelFastTimestamps(payload, targetShortcode);
+            summary.exactShortcodeMatchCount = candidates.length;
             if (candidates.length) responseDiagnostics.exactShortcodeMatched += 1;
             for (const candidate of candidates) {
               matchedDates.add(candidate.publishedAt);
@@ -391,7 +397,8 @@ function createInstagramPublishedDateFastScraper({
         shortcode: targetShortcode,
         ...responseDiagnostics,
         uniqueExactTimestamps: matchedDates.size,
-        timestampFields: FAST_TIMESTAMP_FIELDS
+        timestampFields: FAST_TIMESTAMP_FIELDS,
+        responseSummaries
       });
 
       const currentUrl = new URL(page.url());
