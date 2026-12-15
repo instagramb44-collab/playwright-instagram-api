@@ -52,6 +52,15 @@ function createHarness({ payload, rawResponseText, responseUrl = "https://www.in
       }
     },
     url: () => currentUrl,
+    evaluate: async () => ({
+      title: "Instagram",
+      readyState: "complete",
+      bodyTextLength: 0,
+      loginOrChallengeVisible: false,
+      loginFormVisible: false,
+      videoElementCount: 0,
+      timeElementCount: 0
+    }),
     close: async () => { pageClosed = true; }
   };
 
