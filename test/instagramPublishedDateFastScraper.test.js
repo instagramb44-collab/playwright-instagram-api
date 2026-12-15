@@ -5,7 +5,8 @@ const {
   closePublishedDateFastBrowserSession,
   normalizeFastTimestamp,
   findExactReelFastTimestamps,
-  summarizeFastSessionState
+  summarizeFastSessionState,
+  summarizeGraphqlRequest
 } = require("../services/instagramPublishedDateFastScraper");
 
 function createHarness({ payload, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
@@ -323,4 +324,57 @@ test("summarizes Instagram session metadata without exposing cookie values or or
   assert.equal(serialized.includes("private-csrf-secret"), false);
   assert.equal(serialized.includes("unrelated-secret"), false);
   assert.equal(serialized.includes("https://www.instagram.com"), false);
+});
+
+
+test("extracts only allowlisted GraphQL operation labels from JSON request bodies", () => {
+  const request = {
+    postData: () => JSON.stringify({
+      operationName: "ClipsHomeConnection",
+      variables: { privateValue: "must-not-be-logged" }
+    })
+  };
+  const summary = summarizeGraphqlRequest(request, "https://www.instagram.com/api/graphql");
+  assert.deepEqual(summary, {
+    graphqlOperationLabel: "ClipsHomeConnection",
+    graphqlOperationLabelSource: "json-operationName",
+    graphqlRequestFormat: "json"
+  });
+  assert.equal(JSON.stringify(summary).includes("must-not-be-logged"), false);
+});
+
+test("extracts Instagram friendly operation labels from form-encoded GraphQL requests", () => {
+  const request = {
+    postData: () => new URLSearchParams({
+      fb_api_req_friendly_name: "PolarisClipsTabDesktopQuery",
+      variables: JSON.stringify({ privateValue: "must-not-be-logged" }),
+      doc_id: "123456789"
+    }).toString()
+  };
+  const summary = summarizeGraphqlRequest(request, "https://www.instagram.com/api/graphql");
+  assert.deepEqual(summary, {
+    graphqlOperationLabel: "PolarisClipsTabDesktopQuery",
+    graphqlOperationLabelSource: "form-friendly-name",
+    graphqlRequestFormat: "form"
+  });
+  assert.equal(JSON.stringify(summary).includes("privateValue"), false);
+  assert.equal(JSON.stringify(summary).includes("123456789"), false);
+});
+
+test("ignores unsafe or unrecognized GraphQL request fields", () => {
+  const request = {
+    postData: () => JSON.stringify({
+      operationName: "Bad Operation Name",
+      variables: { secret: "private" },
+      query: "query PrivateQuery { viewer { id } }"
+    })
+  };
+  const summary = summarizeGraphqlRequest(request, "https://www.instagram.com/api/graphql");
+  assert.deepEqual(summary, {
+    graphqlOperationLabel: null,
+    graphqlOperationLabelSource: null,
+    graphqlRequestFormat: "json"
+  });
+  assert.equal(JSON.stringify(summary).includes("private"), false);
+  assert.equal(JSON.stringify(summary).includes("PrivateQuery"), false);
 });
