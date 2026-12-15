@@ -7,7 +7,7 @@ const {
   findExactReelFastTimestamps
 } = require("../services/instagramPublishedDateFastScraper");
 
-function createHarness({ payload, contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
+function createHarness({ payload, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, lateBodyReads: 0 };
   let currentUrl = "https://www.instagram.com/reel/Target123/";
   let responseHandler;
@@ -25,10 +25,10 @@ function createHarness({ payload, contentType = "application/json", storageState
       if (navigationError) throw navigationError;
       if (payload && responseHandler) {
         responseHandler({
-          url: () => "https://www.instagram.com/graphql/query/",
+          url: () => responseUrl,
           headers: () => ({ "content-type": contentType }),
           allHeaders: async () => ({ "content-type": contentType }),
-          text: async () => JSON.stringify(payload),
+          text: async () => rawResponseText ?? JSON.stringify(payload),
           status: () => 200,
           request: () => ({ resourceType: () => "xhr" })
         });
@@ -101,6 +101,19 @@ test("extracts a timestamp from the exact Reel object in a network response", as
   assert.equal(result.extractionSource, "FAST");
 });
 
+test("parses wrapped JSON from Instagram endpoints without known GraphQL or Reel path keywords", async () => {
+  const payload = { data: { media: [{ code: "Target123", taken_at: 1796725800 }] } };
+  const { scraper, cleanup } = createHarness({
+    responseUrl: "https://www.instagram.com/api/some-new-endpoint/",
+    rawResponseText: "for (;;);" + JSON.stringify(payload)
+  });
+
+  const result = await scraper("user-1", "https://www.instagram.com/reel/Target123/");
+  await cleanup();
+
+  assert.equal(result.status, "completed");
+  assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
+});
 test("does not use a timestamp belonging to another Reel", async () => {
   const { scraper, cleanup } = createHarness({
     payload: {
