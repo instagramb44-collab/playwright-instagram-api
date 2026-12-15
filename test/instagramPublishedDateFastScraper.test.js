@@ -6,7 +6,8 @@ const {
   normalizeFastTimestamp,
   findExactReelFastTimestamps,
   summarizeFastSessionState,
-  summarizeGraphqlRequest
+  summarizeGraphqlRequest,
+  summarizeFastRequest
 } = require("../services/instagramPublishedDateFastScraper");
 
 function createHarness({ payload, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
@@ -377,4 +378,32 @@ test("ignores unsafe or unrecognized GraphQL request fields", () => {
   });
   assert.equal(JSON.stringify(summary).includes("private"), false);
   assert.equal(JSON.stringify(summary).includes("PrivateQuery"), false);
+});
+
+
+test("summarizes Instagram navigation and GraphQL requests without query strings or private request data", () => {
+  const request = {
+    url: () => "https://www.instagram.com/api/graphql?query_hash=private-hash",
+    method: () => "POST",
+    resourceType: () => "xhr",
+    postData: () => new URLSearchParams({
+      fb_api_req_friendly_name: "ClipsHomeConnection",
+      variables: JSON.stringify({ privateValue: "must-not-be-logged" }),
+      doc_id: "private-doc-id"
+    }).toString()
+  };
+  const summary = summarizeFastRequest(request);
+  assert.deepEqual(summary, {
+    hostname: "www.instagram.com",
+    path: "/api/graphql",
+    method: "POST",
+    resourceType: "xhr",
+    graphqlOperationLabel: "ClipsHomeConnection",
+    graphqlOperationLabelSource: "form-friendly-name",
+    graphqlRequestFormat: "form"
+  });
+  const serialized = JSON.stringify(summary);
+  assert.equal(serialized.includes("private-hash"), false);
+  assert.equal(serialized.includes("privateValue"), false);
+  assert.equal(serialized.includes("private-doc-id"), false);
 });
