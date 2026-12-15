@@ -281,7 +281,7 @@ function createInstagramPublishedDateFastScraper({
         else activeBodyReads = Math.max(0, activeBodyReads - 1);
       };
 
-      page.on("response", response => {
+      const onResponse = response => {
         responseDiagnostics.seen += 1;
         if (responseTasks.length >= MAX_RESPONSE_COUNT) return;
 
@@ -345,7 +345,8 @@ function createInstagramPublishedDateFastScraper({
         })();
 
         responseTasks.push(task);
-      });
+      };
+      page.on("response", onResponse);
 
       const response = await page.goto(normalizedUrl, {
         waitUntil: "domcontentloaded",
@@ -376,7 +377,16 @@ function createInstagramPublishedDateFastScraper({
       }
 
       await page.waitForTimeout(PAGE_SETTLE_MS);
-      await Promise.allSettled(responseTasks);
+
+      // Close the capture window before taking the task snapshot. Playwright
+      // emits response events synchronously, so no later response can append
+      // an unawaited body-read task while this page is being closed.
+      if (typeof page.off === "function") {
+        page.off("response", onResponse);
+      } else if (typeof page.removeListener === "function") {
+        page.removeListener("response", onResponse);
+      }
+      await Promise.allSettled([...responseTasks]);
       console.info("[Published Date Fast] Instagram response diagnostics", {
         shortcode: targetShortcode,
         ...responseDiagnostics,
