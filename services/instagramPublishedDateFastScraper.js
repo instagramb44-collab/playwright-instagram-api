@@ -114,6 +114,31 @@ function summarizeGraphqlRequest(request, responseUrl) {
   };
 }
 
+function summarizeFastRequest(request) {
+  try {
+    const parsedUrl = new URL(request.url());
+    const hostname = parsedUrl.hostname.toLowerCase();
+    if (
+      hostname !== "instagram.com" &&
+      hostname !== "www.instagram.com" &&
+      !hostname.endsWith(".instagram.com")
+    ) return null;
+
+    const summary = {
+      hostname,
+      path: parsedUrl.pathname.slice(0, 180),
+      method: typeof request.method === "function" ? request.method() : "unknown",
+      resourceType: typeof request.resourceType === "function" ? request.resourceType() : "unknown"
+    };
+    if (/graphql/i.test(parsedUrl.pathname)) {
+      Object.assign(summary, summarizeGraphqlRequest(request, request.url()));
+    }
+    return summary;
+  } catch {
+    return null;
+  }
+}
+
 function summarizeFastPayloadShape(data, targetShortcode, limits = {}) {
   const maxNodes = limits.maxNodes || 2000;
   const maxSamples = limits.maxSamples || 12;
@@ -375,15 +400,49 @@ function createInstagramPublishedDateFastScraper({
 
       page = await session.context.newPage();
 
+      const blockedResourceDiagnostics = { image: 0, media: 0, font: 0 };
+      const requestDiagnostics = {
+        seen: 0,
+        instagram: 0,
+        byResourceType: {},
+        graphqlRequestCount: 0,
+        graphqlRequests: [],
+        failedByResourceType: {}
+      };
+
       if (typeof page.route === "function") {
         await page.route("**/*", route => {
           const resourceType = route.request().resourceType();
           if (["image", "media", "font"].includes(resourceType)) {
+            blockedResourceDiagnostics[resourceType] += 1;
             return route.abort();
           }
           return route.continue();
         });
       }
+
+      const onRequest = request => {
+        const summary = summarizeFastRequest(request);
+        if (!summary) return;
+        requestDiagnostics.seen += 1;
+        requestDiagnostics.instagram += 1;
+        requestDiagnostics.byResourceType[summary.resourceType] =
+          (requestDiagnostics.byResourceType[summary.resourceType] || 0) + 1;
+        if (/graphql/i.test(summary.path)) {
+          requestDiagnostics.graphqlRequestCount += 1;
+          if (requestDiagnostics.graphqlRequests.length < 30) {
+            requestDiagnostics.graphqlRequests.push(summary);
+          }
+        }
+      };
+      const onRequestFailed = request => {
+        const summary = summarizeFastRequest(request);
+        if (!summary) return;
+        requestDiagnostics.failedByResourceType[summary.resourceType] =
+          (requestDiagnostics.failedByResourceType[summary.resourceType] || 0) + 1;
+      };
+      page.on("request", onRequest);
+      page.on("requestfailed", onRequestFailed);
 
       const responseTasks = [];
       const matchedDates = new Set();
@@ -532,8 +591,12 @@ function createInstagramPublishedDateFastScraper({
       // an unawaited body-read task while this page is being closed.
       if (typeof page.off === "function") {
         page.off("response", onResponse);
+        page.off("request", onRequest);
+        page.off("requestfailed", onRequestFailed);
       } else if (typeof page.removeListener === "function") {
         page.removeListener("response", onResponse);
+        page.removeListener("request", onRequest);
+        page.removeListener("requestfailed", onRequestFailed);
       }
       await Promise.allSettled([...responseTasks]);
 
@@ -558,6 +621,16 @@ function createInstagramPublishedDateFastScraper({
           return { hostname: "unknown", pathname: "unknown" };
         }
       })();
+      const navigationResponseSummary = response ? (() => {
+        const request = typeof response.request === "function" ? response.request() : null;
+        const requestSummary = request ? summarizeFastRequest(request) : null;
+        return {
+          status: response.status(),
+          request: requestSummary
+            ? { hostname: requestSummary.hostname, path: requestSummary.path, method: requestSummary.method, resourceType: requestSummary.resourceType }
+            : null
+        };
+      })() : null;
 
       // Serialize only redacted diagnostics. No cookie values, request variables,
       // page body text, captions, response values, or timestamp values are logged.
@@ -567,6 +640,9 @@ function createInstagramPublishedDateFastScraper({
           shortcode: targetShortcode,
           finalPageUrl,
           finalPage: finalPageDiagnostics,
+          navigationResponse: navigationResponseSummary,
+          requestDiagnostics,
+          blockedResourceDiagnostics,
           ...responseDiagnostics,
           uniqueExactTimestamps: matchedDates.size,
           timestampFields: FAST_TIMESTAMP_FIELDS,
@@ -671,5 +747,6 @@ module.exports = {
   findExactReelFastTimestamps,
   summarizeFastPayloadShape,
   summarizeFastSessionState,
-  summarizeGraphqlRequest
+  summarizeGraphqlRequest,
+  summarizeFastRequest
 };
