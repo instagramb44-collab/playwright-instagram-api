@@ -114,6 +114,17 @@ test("parses wrapped JSON from Instagram endpoints without known GraphQL or Reel
   assert.equal(result.status, "completed");
   assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
 });
+test("summarizes parsed response structure without exposing field values", () => {
+  const { summarizeFastPayloadShape } = require("../services/instagramPublishedDateFastScraper");
+  const summary = summarizeFastPayloadShape({
+    data: { items: [{ id: "private-id", code: "Target123", taken_at: 1796725800 }] }
+  }, "Target123");
+  assert.equal(summary.targetShortcodePresent, true);
+  assert.deepEqual(summary.shortcodeFieldPaths, ["$.data.items[0].code"]);
+  assert.deepEqual(summary.timestampFieldPaths, [{ path: "$.data.items[0].taken_at", valueType: "number" }]);
+  assert.equal(JSON.stringify(summary).includes("private-id"), false);
+  assert.equal(JSON.stringify(summary).includes("1796725800"), false);
+});
 test("does not use a timestamp belonging to another Reel", async () => {
   const { scraper, cleanup } = createHarness({
     payload: {
