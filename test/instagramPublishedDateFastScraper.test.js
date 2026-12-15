@@ -4,7 +4,8 @@ const {
   createInstagramPublishedDateFastScraper,
   closePublishedDateFastBrowserSession,
   normalizeFastTimestamp,
-  findExactReelFastTimestamps
+  findExactReelFastTimestamps,
+  summarizeFastSessionState
 } = require("../services/instagramPublishedDateFastScraper");
 
 function createHarness({ payload, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
@@ -289,4 +290,28 @@ test("detaches response capture before page closure so late events cannot start 
 
   assert.equal(result.status, "unavailable");
   assert.equal(calls.lateBodyReads, 0);
+});
+
+
+test("summarizes Instagram session metadata without exposing cookie values or origin URLs", () => {
+  const summary = summarizeFastSessionState({
+    cookies: [
+      { name: "sessionid", domain: ".instagram.com", value: "private-session-secret" },
+      { name: "csrftoken", domain: "www.instagram.com", value: "private-csrf-secret" },
+      { name: "unrelated", domain: "example.com", value: "unrelated-secret" }
+    ],
+    origins: [{ origin: "https://www.instagram.com", localStorage: [] }]
+  });
+
+  assert.equal(summary.totalCookieCount, 3);
+  assert.equal(summary.instagramCookieCount, 2);
+  assert.equal(summary.sessionCookiePresent, true);
+  assert.deepEqual(summary.instagramCookieNames.sort(), ["csrftoken", "sessionid"]);
+  assert.deepEqual(summary.instagramCookieDomains.sort(), [".instagram.com", "www.instagram.com"]);
+  assert.equal(summary.originCount, 1);
+  const serialized = JSON.stringify(summary);
+  assert.equal(serialized.includes("private-session-secret"), false);
+  assert.equal(serialized.includes("private-csrf-secret"), false);
+  assert.equal(serialized.includes("unrelated-secret"), false);
+  assert.equal(serialized.includes("https://www.instagram.com"), false);
 });
