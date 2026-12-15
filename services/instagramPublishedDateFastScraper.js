@@ -37,6 +37,25 @@ function normalizeFastTimestamp(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+function summarizeFastSessionState(storageState) {
+  const cookies = Array.isArray(storageState?.cookies) ? storageState.cookies : [];
+  const instagramCookies = cookies.filter(cookie => {
+    const domain = String(cookie.domain || "").replace(/^\./, "").toLowerCase();
+    return domain === "instagram.com" || domain.endsWith(".instagram.com");
+  });
+
+  return {
+    totalCookieCount: cookies.length,
+    instagramCookieCount: instagramCookies.length,
+    sessionCookiePresent: instagramCookies.some(cookie =>
+      cookie.name === "sessionid" && Boolean(cookie.value)
+    ),
+    instagramCookieNames: [...new Set(instagramCookies.map(cookie => String(cookie.name || "").slice(0, 80)))],
+    instagramCookieDomains: [...new Set(instagramCookies.map(cookie => String(cookie.domain || "").slice(0, 120)))],
+    originCount: Array.isArray(storageState?.origins) ? storageState.origins.length : 0
+  };
+}
+
 function summarizeFastPayloadShape(data, targetShortcode, limits = {}) {
   const maxNodes = limits.maxNodes || 2000;
   const maxSamples = limits.maxSamples || 12;
@@ -279,6 +298,12 @@ function createInstagramPublishedDateFastScraper({
       );
     }
 
+    // Safe session diagnostics only: never log cookie values or origin URLs.
+    console.info(
+      "[Published Date Fast] restored session summary",
+      JSON.stringify(summarizeFastSessionState(storageState))
+    );
+
     let session;
     let page;
 
@@ -359,6 +384,16 @@ function createInstagramPublishedDateFastScraper({
               parseFailed: false,
               exactShortcodeMatchCount: 0
             };
+            if (/\/graphql(?:\/|$)/i.test(parsedResponseUrl.pathname)) {
+              try {
+                const postData = request.postDataJSON();
+                if (typeof postData?.operationName === "string") {
+                  summary.graphqlOperationName = postData.operationName.slice(0, 100);
+                }
+              } catch {
+                // Record only the operation name; never log GraphQL variables or payloads.
+              }
+            }
             if (responseSummaries.length < 40) responseSummaries.push(summary);
 
             const declaredLength = Number(headers["content-length"] || 0);
@@ -450,14 +485,37 @@ function createInstagramPublishedDateFastScraper({
         page.removeListener("response", onResponse);
       }
       await Promise.allSettled([...responseTasks]);
-      // Serialize the already-redacted shape summaries so Render logs retain
-      // nested keys and paths instead of collapsing them to "[Object]".
-      // summarizeFastPayloadShape intentionally excludes raw values, cookies,
-      // IDs, captions, and timestamp values.
+
+      const finalPageDiagnostics = await page.evaluate(() => {
+        const bodyText = document.body?.innerText || "";
+        const title = document.title || "";
+        return {
+          title: title.slice(0, 120),
+          readyState: document.readyState,
+          bodyTextLength: bodyText.length,
+          loginOrChallengeVisible: /log in|sign up|challenge|confirm it.s you|suspicious login|try again later/i.test(bodyText),
+          loginFormVisible: Boolean(document.querySelector('form[action*="login"], input[name="username"], input[name="password"]')),
+          videoElementCount: document.querySelectorAll("video").length,
+          timeElementCount: document.querySelectorAll("time").length
+        };
+      }).catch(() => ({ inspectionFailed: true }));
+      const finalPageUrl = (() => {
+        try {
+          const url = new URL(page.url());
+          return { hostname: url.hostname, pathname: url.pathname.slice(0, 180) };
+        } catch {
+          return { hostname: "unknown", pathname: "unknown" };
+        }
+      })();
+
+      // Serialize only redacted diagnostics. No cookie values, request variables,
+      // page body text, captions, response values, or timestamp values are logged.
       console.info(
         "[Published Date Fast] Instagram response diagnostics",
         JSON.stringify({
           shortcode: targetShortcode,
+          finalPageUrl,
+          finalPage: finalPageDiagnostics,
           ...responseDiagnostics,
           uniqueExactTimestamps: matchedDates.size,
           timestampFields: FAST_TIMESTAMP_FIELDS,
@@ -560,5 +618,6 @@ module.exports = {
   closePublishedDateFastBrowserSession,
   normalizeFastTimestamp,
   findExactReelFastTimestamps,
-  summarizeFastPayloadShape
+  summarizeFastPayloadShape,
+  summarizeFastSessionState
 };
