@@ -622,8 +622,8 @@ function createInstagramPublishedDateFastScraper({
         }
       })();
       const navigationResponseSummary = response ? (() => {
-        const request = response.request();
-        const requestSummary = summarizeFastRequest(request);
+        const request = typeof response.request === "function" ? response.request() : null;
+        const requestSummary = request ? summarizeFastRequest(request) : null;
         return {
           status: response.status(),
           request: requestSummary
