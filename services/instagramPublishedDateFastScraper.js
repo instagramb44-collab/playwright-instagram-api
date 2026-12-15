@@ -64,6 +64,60 @@ function findExactReelFastTimestamps(data, shortcode, matches = []) {
   return matches;
 }
 
+
+async function findFastDomPublishedTimestamp(page) {
+  // The page URL has already been validated against the requested shortcode.
+  // Reproduce the proven local workflow: click the visible Reel video, then
+  // read the first rendered publication time. Comment timestamps are only
+  // considered by the older duplicate-pair fallback.
+  try {
+    const video = page.locator("video").first();
+    await video.waitFor({ state: "visible", timeout: 5000 });
+    const videoBox = await video.boundingBox();
+    if (videoBox && page.mouse?.click) {
+      await page.mouse.click(
+        videoBox.x + videoBox.width / 2,
+        videoBox.y + videoBox.height / 2
+      );
+      await page.waitForTimeout(4000);
+    }
+  } catch {
+    // Some Reel layouts expose the publication time without a clickable video.
+  }
+
+  try {
+    const firstDatetime = await page.locator("time").first()
+      .getAttribute("datetime");
+    const firstTimestamp = firstDatetime ? normalizeFastTimestamp(firstDatetime) : null;
+    if (firstTimestamp) {
+      return { publishedAt: firstTimestamp, source: "FAST_DOM" };
+    }
+  } catch {
+    // Continue to the strict fallback when the first time element is unavailable.
+  }
+
+  try {
+    const nonCommentTimestamps = await page.locator("time[datetime]").evaluateAll(elements =>
+      elements
+        .filter(element => !element.closest('a[href*="/c/"]'))
+        .map(element => element.getAttribute("datetime"))
+        .filter(value => typeof value === "string" && value.trim())
+    );
+
+    const normalized = nonCommentTimestamps
+      .map(value => normalizeFastTimestamp(value))
+      .filter(Boolean);
+
+    if (normalized.length === 2 && normalized[0] === normalized[1]) {
+      return { publishedAt: normalized[0], source: "FAST_DOM_DUPLICATE_PAIR" };
+    }
+  } catch {
+    // DOM is only a fallback; preserve the existing unavailable result.
+  }
+
+  return null;
+}
+
 let activeBrowserSession = null;
 let browserSessionCreation = null;
 
@@ -401,6 +455,7 @@ function createInstagramPublishedDateFastScraper({
         responseSummaries
       });
 
+
       const currentUrl = new URL(page.url());
       if (!["instagram.com", "www.instagram.com"].includes(currentUrl.hostname)) {
         throw createHttpError(
@@ -420,8 +475,18 @@ function createInstagramPublishedDateFastScraper({
           "Your Instagram connection needs attention. Reconnect your account and try again."
         );
       }
+      let domTimestamp = null;
+      if (matchedDates.size === 0) {
+        domTimestamp = await findFastDomPublishedTimestamp(page);
+        if (domTimestamp) {
+          console.info("[Published Date Fast] publication date recovered from exact Reel DOM", {
+            shortcode: targetShortcode,
+            source: domTimestamp.source
+          });
+        }
+      }
 
-      if (matchedDates.size !== 1) {
+      if (matchedDates.size !== 1 && !domTimestamp) {
         return {
           reelUrl: normalizedUrl,
           shortcode: targetShortcode,
@@ -429,12 +494,12 @@ function createInstagramPublishedDateFastScraper({
           ageHours: null,
           status: "unavailable",
           reason: matchedDates.size === 0
-            ? "No exact Reel publication timestamp was present in Instagram data responses."
+            ? "No exact Reel publication timestamp was present in Instagram responses or the rendered Reel page."
             : "Instagram returned conflicting timestamps for the exact Reel."
         };
       }
 
-      const [rawPublishedDate] = matchedDates;
+      const rawPublishedDate = domTimestamp?.publishedAt || [...matchedDates][0];
       const normalized = normalizePublishedDate(rawPublishedDate, now());
 
       if (!normalized) {
@@ -454,7 +519,7 @@ function createInstagramPublishedDateFastScraper({
         publishedDate: normalized.publishedDate,
         ageHours: normalized.ageHours,
         status: "completed",
-        extractionSource: "FAST"
+        extractionSource: domTimestamp?.source || "FAST"
       };
     } catch (error) {
       if (error.status) throw error;
@@ -495,5 +560,6 @@ module.exports = {
   createInstagramPublishedDateFastScraper,
   closePublishedDateFastBrowserSession,
   normalizeFastTimestamp,
-  findExactReelFastTimestamps
+  findExactReelFastTimestamps,
+  findFastDomPublishedTimestamp
 };

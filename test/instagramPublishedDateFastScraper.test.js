@@ -200,6 +200,51 @@ test("accepts text/plain Instagram JSON and the additional timestamp fields used
 });
 
 
+test("reads the first rendered publication time from the exact Reel page", async () => {
+  const { findFastDomPublishedTimestamp } = require("../services/instagramPublishedDateFastScraper");
+  const page = {
+    locator: selector => ({
+      first: () => ({
+        waitFor: async () => { if (selector === "video") throw new Error("video unavailable"); },
+        boundingBox: async () => null,
+        getAttribute: async name => selector === "time" && name === "datetime"
+          ? "2026-12-08T10:30:00.000Z"
+          : null
+      }),
+      evaluateAll: async () => []
+    }),
+    waitForTimeout: async () => {}
+  };
+
+  assert.deepEqual(await findFastDomPublishedTimestamp(page), {
+    publishedAt: "2026-12-08T10:30:00.000Z",
+    source: "FAST_DOM"
+  });
+});
+
+test("uses the matching non-comment duplicate timestamp pair only as a DOM fallback", async () => {
+  const { findFastDomPublishedTimestamp } = require("../services/instagramPublishedDateFastScraper");
+  const page = {
+    locator: selector => ({
+      first: () => ({
+        waitFor: async () => { if (selector === "video") throw new Error("video unavailable"); },
+        boundingBox: async () => null,
+        getAttribute: async () => null
+      }),
+      evaluateAll: async () => [
+        "2026-12-08T10:30:00.000Z",
+        "2026-12-08T10:30:00.000Z"
+      ]
+    }),
+    waitForTimeout: async () => {}
+  };
+
+  assert.deepEqual(await findFastDomPublishedTimestamp(page), {
+    publishedAt: "2026-12-08T10:30:00.000Z",
+    source: "FAST_DOM_DUPLICATE_PAIR"
+  });
+});
+
 test("normalizes Unix timestamp strings as seconds instead of parsing them as date text", () => {
   assert.equal(
     normalizeFastTimestamp("1796725800"),
