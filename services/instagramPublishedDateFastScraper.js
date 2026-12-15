@@ -306,7 +306,7 @@ function createInstagramPublishedDateFastScraper({
 
             const headers = response.headers();
             const contentType = String(headers["content-type"] || "").split(";")[0];
-            if (!/json|javascript|text\\/plain/i.test(contentType)) return;
+            if (!/json|javascript|text\/plain/i.test(contentType)) return;
 
             responseDiagnostics.eligible += 1;
             const summary = {
