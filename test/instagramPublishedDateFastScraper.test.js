@@ -10,7 +10,7 @@ const {
   summarizeFastRequest
 } = require("../services/instagramPublishedDateFastScraper");
 
-function createHarness({ payload, fallbackPayload, simulateGrid = false, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
+function createHarness({ payload, fallbackPayload, domTimestamp, simulateGrid = false, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, lateBodyReads: 0 };
   let currentUrl = "https://www.instagram.com/reel/Target123/";
   let responseHandler;
@@ -77,7 +77,8 @@ function createHarness({ payload, fallbackPayload, simulateGrid = false, rawResp
         },
         count: async () => simulateGrid && String(selector).includes('/reel/Target123/') ? 1 : 0,
         isVisible: async () => simulateGrid && String(selector).includes('/reel/Target123/'),
-        boundingBox: async () => null
+        boundingBox: async () => null,
+        getAttribute: async name => name === "datetime" ? (domTimestamp ?? null) : null
       };
       return locator;
     },
@@ -463,6 +464,24 @@ test("uses creator Reels grid after direct extraction misses and accepts only th
     "user-1",
     "https://www.instagram.com/reel/Target123/",
     "@creator.name"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "completed");
+  assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
+  assert.equal(result.extractionSource, "FAST");
+});
+
+test("creator-grid fallback reads the rendered timestamp from the exact Reel DOM", async () => {
+  const { scraper, cleanup } = createHarness({
+    simulateGrid: true,
+    domTimestamp: "2026-12-08T10:30:00.000Z"
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/",
+    "creator.name"
   );
   await cleanup();
 

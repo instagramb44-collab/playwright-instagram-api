@@ -430,6 +430,23 @@ async function findFastTargetReelInProfileGrid(page, shortcode) {
   return { locator: null, scrollAttempts };
 }
 
+async function readExactFastReelDomTimestamp(page, shortcode) {
+  const currentUrl = new URL(page.url());
+  const exactReelPath = new RegExp("^/(?:reel|reels|p)/" + shortcode + "/?$", "i");
+  if (
+    !["instagram.com", "www.instagram.com"].includes(currentUrl.hostname) ||
+    !exactReelPath.test(currentUrl.pathname)
+  ) {
+    return null;
+  }
+
+  const datetime = await page.locator("time[datetime]").first()
+    .getAttribute("datetime")
+    .catch(() => null);
+  if (typeof datetime !== "string" || !datetime.trim()) return null;
+  return normalizeFastTimestamp(datetime);
+}
+
 async function openExactFastReelFromProfileGrid(page, username, shortcode) {
   const profileResponse = await page.goto("https://www.instagram.com/" + username + "/", {
     waitUntil: "domcontentloaded",
@@ -790,6 +807,20 @@ function createInstagramPublishedDateFastScraper({
         }
       }
 
+      // The existing Slow workflow confirms Instagram can render the exact
+      // Reel publication time in a time[datetime] element after opening the
+      // Reel from the creator grid and interacting with its video. Fast now
+      // reads that same DOM value, but only while the browser is on the exact
+      // requested shortcode route. Network extraction remains the first choice.
+      let domTimestampCaptured = false;
+      if (matchedDates.size === 0 && profileGridFallbackFound) {
+        const domPublishedDate = await readExactFastReelDomTimestamp(page, targetShortcode);
+        if (domPublishedDate) {
+          matchedDates.add(domPublishedDate);
+          domTimestampCaptured = true;
+        }
+      }
+
       const finalPageDiagnostics = await page.evaluate(() => {
         const bodyText = document.body?.innerText || "";
         const title = document.title || "";
@@ -837,6 +868,7 @@ function createInstagramPublishedDateFastScraper({
           diagnosticUnblockResources,
           profileGridFallbackAttempted,
           profileGridFallbackFound,
+          domTimestampCaptured,
           ...responseDiagnostics,
           uniqueExactTimestamps: matchedDates.size,
           timestampFields: FAST_TIMESTAMP_FIELDS,
