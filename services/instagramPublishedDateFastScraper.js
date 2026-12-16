@@ -781,10 +781,13 @@ function createInstagramPublishedDateFastScraper({
         if (typeof page.off === "function") page.off("response", onResponse);
         else if (typeof page.removeListener === "function") page.removeListener("response", onResponse);
         page.on("response", onResponse);
-        profileGridFallbackFound = await openExactFastReelFromProfileGrid(page, normalizedUsername, targetShortcode);
-        if (typeof page.off === "function") page.off("response", onResponse);
-        else if (typeof page.removeListener === "function") page.removeListener("response", onResponse);
-        await Promise.allSettled([...responseTasks]);
+        try {
+          profileGridFallbackFound = await openExactFastReelFromProfileGrid(page, normalizedUsername, targetShortcode);
+        } finally {
+          if (typeof page.off === "function") page.off("response", onResponse);
+          else if (typeof page.removeListener === "function") page.removeListener("response", onResponse);
+          await Promise.allSettled([...responseTasks]);
+        }
       }
 
       const finalPageDiagnostics = await page.evaluate(() => {
