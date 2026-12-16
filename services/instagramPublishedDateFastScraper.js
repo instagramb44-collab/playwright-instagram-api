@@ -473,8 +473,9 @@ async function openExactFastReelFromProfileGrid(page, username, shortcode) {
   await page.waitForTimeout(PAGE_SETTLE_MS);
 
   const reelUrl = new URL(page.url());
+  const exactReelPath = new RegExp("^/(?:reel|reels|p)/" + shortcode + "/?$", "i");
   if (!["instagram.com", "www.instagram.com"].includes(reelUrl.hostname) ||
-      !reelUrl.pathname.includes(shortcode)) {
+      !exactReelPath.test(reelUrl.pathname)) {
     throw createHttpError(422, "INSTAGRAM_EXACT_REEL_NOT_OPENED", "Instagram did not open the exact requested Reel.");
   }
 
