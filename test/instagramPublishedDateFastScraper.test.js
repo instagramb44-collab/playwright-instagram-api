@@ -10,11 +10,23 @@ const {
   summarizeFastRequest
 } = require("../services/instagramPublishedDateFastScraper");
 
-function createHarness({ payload, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
+function createHarness({ payload, fallbackPayload, simulateGrid = false, rawResponseText, responseUrl = "https://www.instagram.com/graphql/query/", contentType = "application/json", storageState = { cookies: [] }, responseStatus = 200, navigationError, lateResponseAfterCapture = false } = {}) {
   const calls = { launched: 0, contextClosed: 0, browserClosed: 0, released: 0, lateBodyReads: 0 };
   let currentUrl = "https://www.instagram.com/reel/Target123/";
   let responseHandler;
   let pageClosed = false;
+
+  const emitPayload = (value, rawText) => {
+    if (!responseHandler) return;
+    responseHandler({
+      url: () => responseUrl,
+      headers: () => ({ "content-type": contentType }),
+      allHeaders: async () => ({ "content-type": contentType }),
+      text: async () => rawText ?? JSON.stringify(value),
+      status: () => 200,
+      request: () => ({ resourceType: () => "xhr" })
+    });
+  };
 
   const page = {
     route: async () => {},
@@ -24,17 +36,11 @@ function createHarness({ payload, rawResponseText, responseUrl = "https://www.in
     off: (event, handler) => {
       if (event === "response" && responseHandler === handler) responseHandler = null;
     },
-    goto: async () => {
+    goto: async url => {
       if (navigationError) throw navigationError;
-      if ((payload || rawResponseText) && responseHandler) {
-        responseHandler({
-          url: () => responseUrl,
-          headers: () => ({ "content-type": contentType }),
-          allHeaders: async () => ({ "content-type": contentType }),
-          text: async () => rawResponseText ?? JSON.stringify(payload),
-          status: () => 200,
-          request: () => ({ resourceType: () => "xhr" })
-        });
+      currentUrl = url || currentUrl;
+      if ((payload || rawResponseText) && responseHandler && !String(url || "").includes("/creator")) {
+        emitPayload(payload, rawResponseText);
       }
       return { status: () => responseStatus };
     },
@@ -54,6 +60,28 @@ function createHarness({ payload, rawResponseText, responseUrl = "https://www.in
       }
     },
     url: () => currentUrl,
+    locator: selector => {
+      const locator = {
+        first: () => locator,
+        waitFor: async () => {
+          if (simulateGrid && String(selector).includes('/reel/Target123/')) return;
+          throw new Error("locator not visible");
+        },
+        click: async () => {
+          if (simulateGrid && String(selector).includes('/reel/Target123/')) {
+            currentUrl = "https://www.instagram.com/reel/Target123/";
+            emitPayload(fallbackPayload);
+            return;
+          }
+          throw new Error("unexpected locator click");
+        },
+        count: async () => simulateGrid && String(selector).includes('/reel/Target123/') ? 1 : 0,
+        isVisible: async () => simulateGrid && String(selector).includes('/reel/Target123/'),
+        boundingBox: async () => null
+      };
+      return locator;
+    },
+    mouse: { click: async () => {} },
     evaluate: async () => ({
       title: "Instagram",
       readyState: "complete",
@@ -418,3 +446,56 @@ test("resource unblock diagnostic is opt-in and limited to the two test Reels", 
   assert.match(source, /new Set\(\["DgXqRrANFnX", "DffSMDiIvY3"\]\)/);
   assert.match(source, /unblockedResourceDiagnostics/);
 });
+
+
+test("uses creator Reels grid after direct extraction misses and accepts only the exact shortcode timestamp", async () => {
+  const { scraper, cleanup } = createHarness({
+    simulateGrid: true,
+    fallbackPayload: {
+      data: { media: [
+        { code: "Nearby999", taken_at: 1790000000 },
+        { code: "Target123", taken_at: 1796725800 }
+      ] }
+    }
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/",
+    "@creator.name"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "completed");
+  assert.equal(result.publishedDate, "2026-12-08T10:30:00.000Z");
+  assert.equal(result.extractionSource, "FAST");
+});
+
+test("creator-grid fallback never accepts a timestamp belonging to a different Reel", async () => {
+  const { scraper, cleanup } = createHarness({
+    simulateGrid: true,
+    fallbackPayload: {
+      data: { media: [{ code: "Nearby999", taken_at: 1796725800 }] }
+    }
+  });
+
+  const result = await scraper(
+    "user-1",
+    "https://www.instagram.com/reel/Target123/",
+    "creator.name"
+  );
+  await cleanup();
+
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.publishedDate, null);
+  assert.match(result.reason, /creator Reels grid/);
+});
+
+test("Fast worker passes the saved creator username into the Fast scraper", () => {
+  const source = require("node:fs").readFileSync(
+    require.resolve("../services/pubRunTaskProcessor"),
+    "utf8"
+  );
+  assert.match(source, /scrapeInstagramPublishedDateFast\(item\.user_id, item\.normalized_url, metadata\.username\)/);
+});
+

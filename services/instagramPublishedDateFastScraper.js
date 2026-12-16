@@ -337,13 +337,171 @@ function releaseFastBrowserSession(session) {
   session.cleanupTimer.unref?.();
 }
 
+
+
+const FAST_PROFILE_GRID_MAX_SCROLLS = 12;
+const FAST_PROFILE_GRID_SCROLL_DELAY_MS = 900;
+
+async function openFastProfileReelsGrid(page, username) {
+  const expectedPath = "/" + username + "/reels/";
+  const expectedPathWithoutSlash = expectedPath.slice(0, -1);
+  const currentPath = new URL(page.url()).pathname.toLowerCase();
+  if (currentPath === expectedPath.toLowerCase() || currentPath === expectedPathWithoutSlash.toLowerCase()) {
+    return;
+  }
+
+  const reelsTab = page.locator(
+    'a[href="' + expectedPath + '"], a[href="' + expectedPathWithoutSlash + '"], ' +
+    'a[href^="' + expectedPath + '"], [role="tab"][href="' + expectedPath + '"]'
+  ).first();
+
+  let openedByClick = false;
+  try {
+    await reelsTab.waitFor({ state: "visible", timeout: 8000 });
+    await reelsTab.click({ timeout: 10000 });
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+    const clickedPath = new URL(page.url()).pathname.toLowerCase();
+    openedByClick =
+      clickedPath === expectedPath.toLowerCase() ||
+      clickedPath === expectedPathWithoutSlash.toLowerCase();
+  } catch {
+    // Fall back to the canonical Reels route when the tab is not exposed.
+  }
+
+  if (!openedByClick) {
+    await page.goto("https://www.instagram.com" + expectedPath, {
+      waitUntil: "domcontentloaded",
+      timeout: NAVIGATION_TIMEOUT_MS
+    });
+    await page.waitForTimeout(PAGE_SETTLE_MS);
+  }
+
+  const finalPath = new URL(page.url()).pathname.toLowerCase();
+  if (finalPath !== expectedPath.toLowerCase() && finalPath !== expectedPathWithoutSlash.toLowerCase()) {
+    throw createHttpError(422, "INSTAGRAM_REELS_GRID_NOT_OPENED", "Instagram did not open this profile's Reels grid.");
+  }
+}
+
+async function findFastTargetReelInProfileGrid(page, shortcode) {
+  const targetLink = page.locator(
+    'a[href="/reel/' + shortcode + '/"], a[href="/p/' + shortcode + '/"], ' +
+    'a[href*="/reel/' + shortcode + '/"], a[href*="/p/' + shortcode + '/"]'
+  ).first();
+
+  try {
+    await targetLink.waitFor({ state: "visible", timeout: 5000 });
+    return { locator: targetLink, scrollAttempts: 0 };
+  } catch {
+    // Continue scrolling to load older entries.
+  }
+
+  let unchangedBottomPasses = 0;
+  let scrollAttempts = 0;
+  for (let attempt = 1; attempt <= FAST_PROFILE_GRID_MAX_SCROLLS; attempt += 1) {
+    scrollAttempts = attempt;
+    const before = await page.evaluate(() => {
+      const scroller = document.scrollingElement || document.documentElement;
+      return { top: scroller.scrollTop, height: scroller.scrollHeight, viewport: window.innerHeight };
+    });
+    await page.evaluate(() => {
+      const scroller = document.scrollingElement || document.documentElement;
+      const step = Math.max(window.innerHeight * 0.8, 600);
+      scroller.scrollTop = Math.min(scroller.scrollTop + step, scroller.scrollHeight);
+    });
+    await page.waitForTimeout(FAST_PROFILE_GRID_SCROLL_DELAY_MS);
+
+    if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
+      return { locator: targetLink, scrollAttempts };
+    }
+
+    const after = await page.evaluate(() => {
+      const scroller = document.scrollingElement || document.documentElement;
+      return { top: scroller.scrollTop, height: scroller.scrollHeight, viewport: window.innerHeight };
+    });
+    const atBottom = after.top + after.viewport >= after.height - 8;
+    const noProgress = after.top <= before.top && after.height <= before.height;
+    unchangedBottomPasses = atBottom && noProgress ? unchangedBottomPasses + 1 : 0;
+    if (unchangedBottomPasses >= 2) break;
+  }
+
+  if (await targetLink.count() > 0 && await targetLink.isVisible().catch(() => false)) {
+    return { locator: targetLink, scrollAttempts };
+  }
+  return { locator: null, scrollAttempts };
+}
+
+async function openExactFastReelFromProfileGrid(page, username, shortcode) {
+  const profileResponse = await page.goto("https://www.instagram.com/" + username + "/", {
+    waitUntil: "domcontentloaded",
+    timeout: NAVIGATION_TIMEOUT_MS
+  });
+  const status = profileResponse?.status?.();
+  if (status === 429) {
+    throw createHttpError(429, "INSTAGRAM_RATE_LIMITED", "Instagram is temporarily rate-limiting this request. Please try again later.");
+  }
+  if (status === 404) {
+    throw createHttpError(404, "INSTAGRAM_PROFILE_NOT_FOUND", "This Instagram profile could not be found.");
+  }
+  if (status && status >= 500) {
+    throw createHttpError(503, "INSTAGRAM_UNAVAILABLE", "Instagram is temporarily unavailable. Please try again later.");
+  }
+  await page.waitForTimeout(PAGE_SETTLE_MS);
+
+  const profileUrl = new URL(page.url());
+  if (!["instagram.com", "www.instagram.com"].includes(profileUrl.hostname)) {
+    throw createHttpError(502, "INSTAGRAM_UNEXPECTED_REDIRECT", "Instagram redirected to an unexpected page.");
+  }
+  if (profileUrl.pathname.startsWith("/accounts/login") || profileUrl.pathname.startsWith("/accounts/challenge")) {
+    throw createHttpError(409, "INSTAGRAM_REAUTH_REQUIRED", "Your Instagram connection needs attention. Reconnect and try again.");
+  }
+
+  await openFastProfileReelsGrid(page, username);
+  const lookup = await findFastTargetReelInProfileGrid(page, shortcode);
+  if (!lookup.locator) {
+    console.warn("[Published Date Fast] exact Reel not found in creator Reels grid", {
+      shortcode,
+      scrollAttempts: lookup.scrollAttempts
+    });
+    return false;
+  }
+
+  console.info("[Published Date Fast] exact Reel found in creator Reels grid", {
+    shortcode,
+    scrollAttempts: lookup.scrollAttempts
+  });
+  await lookup.locator.click({ timeout: 15000 });
+  await page.waitForTimeout(PAGE_SETTLE_MS);
+
+  const reelUrl = new URL(page.url());
+  const exactReelPath = new RegExp("^/(?:reel|reels|p)/" + shortcode + "/?$", "i");
+  if (!["instagram.com", "www.instagram.com"].includes(reelUrl.hostname) ||
+      !exactReelPath.test(reelUrl.pathname)) {
+    throw createHttpError(422, "INSTAGRAM_EXACT_REEL_NOT_OPENED", "Instagram did not open the exact requested Reel.");
+  }
+
+  // Trigger the exact Reel's media interaction, as in the separately maintained
+  // Slow workflow, without changing or calling that scraper.
+  try {
+    const video = page.locator("video").first();
+    await video.waitFor({ state: "visible", timeout: 5000 });
+    const videoBox = await video.boundingBox();
+    if (videoBox) {
+      await page.mouse.click(videoBox.x + videoBox.width / 2, videoBox.y + videoBox.height / 2);
+      await page.waitForTimeout(4000);
+    }
+  } catch {
+    // The exact Reel was opened; response capture can still succeed without video.
+  }
+  return true;
+}
+
 function createInstagramPublishedDateFastScraper({
   chromium: chromiumDriver,
   loadStorageState: readStorageState,
   acquireBrowserSlot: acquireSlot,
   now = Date.now
 }) {
-  return async function scrapeInstagramPublishedDateFast(userId, reelUrl) {
+  return async function scrapeInstagramPublishedDateFast(userId, reelUrl, username) {
     if (!userId || typeof userId !== "string") {
       throw createHttpError(401, "AUTHENTICATION_REQUIRED", "A verified ReelData user is required.");
     }
@@ -609,6 +767,29 @@ function createInstagramPublishedDateFastScraper({
       }
       await Promise.allSettled([...responseTasks]);
 
+      // If direct navigation produced no exact target timestamp, use the
+      // already-supplied creator username to open only the exact Reel in the
+      // profile Reels grid. The same response listener and exact-shortcode
+      // parser remain active for this second navigation.
+      const normalizedUsername = typeof username === "string"
+        ? username.trim().replace(/^@+/, "")
+        : "";
+      let profileGridFallbackAttempted = false;
+      let profileGridFallbackFound = false;
+      if (matchedDates.size === 0 && /^[A-Za-z0-9._]{1,30}$/.test(normalizedUsername)) {
+        profileGridFallbackAttempted = true;
+        if (typeof page.off === "function") page.off("response", onResponse);
+        else if (typeof page.removeListener === "function") page.removeListener("response", onResponse);
+        page.on("response", onResponse);
+        try {
+          profileGridFallbackFound = await openExactFastReelFromProfileGrid(page, normalizedUsername, targetShortcode);
+        } finally {
+          if (typeof page.off === "function") page.off("response", onResponse);
+          else if (typeof page.removeListener === "function") page.removeListener("response", onResponse);
+          await Promise.allSettled([...responseTasks]);
+        }
+      }
+
       const finalPageDiagnostics = await page.evaluate(() => {
         const bodyText = document.body?.innerText || "";
         const title = document.title || "";
@@ -654,6 +835,8 @@ function createInstagramPublishedDateFastScraper({
           blockedResourceDiagnostics,
           unblockedResourceDiagnostics,
           diagnosticUnblockResources,
+          profileGridFallbackAttempted,
+          profileGridFallbackFound,
           ...responseDiagnostics,
           uniqueExactTimestamps: matchedDates.size,
           timestampFields: FAST_TIMESTAMP_FIELDS,
@@ -689,7 +872,9 @@ function createInstagramPublishedDateFastScraper({
           ageHours: null,
           status: "unavailable",
           reason: matchedDates.size === 0
-            ? "No exact Reel publication timestamp was present in Instagram data responses."
+            ? (profileGridFallbackAttempted
+              ? "No exact Reel publication timestamp was found after checking the creator Reels grid."
+              : "No exact Reel publication timestamp was present in Instagram data responses.")
             : "Instagram returned conflicting timestamps for the exact Reel."
         };
       }

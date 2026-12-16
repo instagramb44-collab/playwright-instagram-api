@@ -90,7 +90,7 @@ async function processClaimedItem(item) {
 
     // The existing Slow scraper call and its extraction logic remain unchanged.
     const result = isFastItem
-      ? await scrapeInstagramPublishedDateFast(item.user_id, item.normalized_url)
+      ? await scrapeInstagramPublishedDateFast(item.user_id, item.normalized_url, metadata.username)
       : await scrapeInstagramPublishedDate(
           item.user_id,
           item.normalized_url,
