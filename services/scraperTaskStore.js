@@ -587,16 +587,26 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
     locked_at: "lt." + cutoff
   }));
   for (const item of expired) {
-    // A disconnected Local Helper must not turn valid work into a failed Fast
-    // result. Return the item to the shared queue so the next helper can resume.
-    await markItem(item.id, {
-      status: "pending",
-      available_at: new Date().toISOString(),
-      processed_at: null,
-      locked_at: null,
-      locked_by: null,
-      error_message: null
+    // Compare-and-set against the old lease so a concurrent heartbeat cannot
+    // be overwritten by recovery.
+    const requeued = await platformRequest("scraper_job_items?" + queryString({
+      id: "eq." + item.id,
+      status: "eq.processing",
+      item_type: "eq.published_date_fast",
+      locked_at: "lt." + cutoff
+    }), {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        status: "pending",
+        available_at: new Date().toISOString(),
+        processed_at: null,
+        locked_at: null,
+        locked_by: null,
+        error_message: null
+      })
     });
+    if (!requeued.length) continue;
     await syncRecoveredPubRunSharedState(
       { ...item, item_type: "published_date_fast" },
       "waiting",
