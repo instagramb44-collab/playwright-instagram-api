@@ -216,8 +216,8 @@ async function drainPubRunQueue() {
     // Fast items are preferred; only an explicit fallback changes an item
     // to published_date so the unchanged Slow scraper can process it.
     while (true) {
-      const item = await claimNextPendingFastItem(WORKER_ID) ||
-        await claimNextPendingItem(WORKER_ID);
+      // Fast extraction is owned by the user's Local Helper. Render only runs Slow items.
+      const item = await claimNextPendingItem(WORKER_ID);
       if (!item) break;
       await processClaimedItem(item);
     }
@@ -266,7 +266,12 @@ function startPubRunTaskProcessor() {
 
   // This processor lives inside the existing Render web service; it does not
   // create a separate paid worker. Supabase is the durable source of task state.
-  // It wakes on startup, task submission, and scheduled retry/lease recovery.
+  // It wakes on startup, task submission, and scheduled Slow retries.
+  // A low-frequency recovery pass requeues Fast items whose Local Helper lease expired.
+  const helperLeaseRecoveryTimer = setInterval(() => {
+    wakePubRunTaskProcessor();
+  }, 60 * 1000);
+  helperLeaseRecoveryTimer.unref();
   wakePubRunTaskProcessor();
 }
 
