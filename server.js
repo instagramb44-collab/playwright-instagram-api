@@ -484,8 +484,14 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
           acknowledgements.push({ itemId, accepted: true, alreadyFinal: true });
           continue;
         }
-        if (item.status === "processing" && item.locked_by !== workerId) {
-          throw new Error("This Reel is leased by another Local Helper.");
+        const leaseAgeMs = item.locked_at ? Date.now() - Date.parse(item.locked_at) : Infinity;
+        if (
+          item.status !== "processing" ||
+          item.locked_by !== workerId ||
+          !Number.isFinite(leaseAgeMs) ||
+          leaseAgeMs > 5 * 60 * 1000
+        ) {
+          throw new Error("This Reel lease is no longer active. The helper will retry it after the queue reassigns it.");
         }
         const job = await fetchJob(item.job_id, req.localHelper.userId);
         const metadata = job?.request_metadata?.item_metadata?.[item.normalized_url];
