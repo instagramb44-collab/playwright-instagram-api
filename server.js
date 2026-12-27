@@ -31,6 +31,7 @@ const {
   claimNextPendingFastItem,
   fetchFastItemForHelper,
   fetchScraperResultForItem,
+  claimFastItemForHelper,
   touchFastItemLease,
   markFastItemForHelper,
   fetchJob,
@@ -369,8 +370,16 @@ app.post("/api/instagram/local-helper/worker/claim", requireLocalHelper, async (
   try {
     const workerId = typeof req.body?.workerId === "string" ? req.body.workerId.trim() : "";
     const limit = Number.isInteger(req.body?.limit) ? req.body.limit : 5;
-    if (!/^[A-Za-z0-9_-]{12,80}$/.test(workerId) || limit < 1 || limit > 5) {
-      return res.status(400).json({ error: "A valid worker ID and batch size from 1 to 5 are required." });
+    const resumeItemIds = Array.isArray(req.body?.resumeItemIds) ? req.body.resumeItemIds : [];
+    if (!/^[A-Za-z0-9_-]{12,80}$/.test(workerId) || limit < 1 || limit > 5 ||
+        resumeItemIds.length > 5 || resumeItemIds.some(id => typeof id !== "string")) {
+      return res.status(400).json({ error: "A valid worker ID, resume list, and batch size from 1 to 5 are required." });
+    }
+    const resumedItemIds = [];
+    for (const itemId of resumeItemIds) {
+      if (await claimFastItemForHelper(itemId, req.localHelper.userId, workerId)) {
+        resumedItemIds.push(itemId);
+      }
     }
     const items = [];
     for (let index = 0; index < limit; index += 1) {
@@ -439,7 +448,7 @@ app.post("/api/instagram/local-helper/worker/claim", requireLocalHelper, async (
       });
     }
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ items, batchSize: 5 });
+    return res.json({ items, resumedItemIds, batchSize: 5 });
   } catch (error) {
     return next(error);
   }
@@ -484,14 +493,8 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
           acknowledgements.push({ itemId, accepted: true, alreadyFinal: true });
           continue;
         }
-        const leaseAgeMs = item.locked_at ? Date.now() - Date.parse(item.locked_at) : Infinity;
-        if (
-          item.status !== "processing" ||
-          item.locked_by !== workerId ||
-          !Number.isFinite(leaseAgeMs) ||
-          leaseAgeMs > 5 * 60 * 1000
-        ) {
-          throw new Error("This Reel lease is no longer active. The helper will retry it after the queue reassigns it.");
+        if (!await claimFastItemForHelper(itemId, req.localHelper.userId, workerId)) {
+          throw new Error("This Reel is currently leased by another Local Helper or is no longer available.");
         }
         const job = await fetchJob(item.job_id, req.localHelper.userId);
         const metadata = job?.request_metadata?.item_metadata?.[item.normalized_url];
