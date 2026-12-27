@@ -480,6 +480,7 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
         const item = await fetchFastItemForHelper(itemId, req.localHelper.userId);
         if (!item) throw new Error("Fast task item not found.");
         if (item.status === "completed" || item.status === "failed" || item.status === "skipped") {
+          changedJobs.add(item.job_id);
           acknowledgements.push({ itemId, accepted: true, alreadyFinal: true });
           continue;
         }
@@ -488,7 +489,21 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
         }
         const job = await fetchJob(item.job_id, req.localHelper.userId);
         const metadata = job?.request_metadata?.item_metadata?.[item.normalized_url];
-        if (!job || !metadata?.shortcode || result.shortcode !== metadata.shortcode) {
+        if (!job) throw new Error("Fast task not found.");
+        if (job.status === "cancelled") {
+          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+            status: "skipped",
+            processed_at: new Date().toISOString(),
+            locked_at: null,
+            locked_by: null,
+            error_message: "Task was cancelled by the user."
+          });
+          if (!marked) throw new Error("The cancelled Reel lease changed before acknowledgement.");
+          changedJobs.add(item.job_id);
+          acknowledgements.push({ itemId, accepted: true, cancelled: true });
+          continue;
+        }
+        if (!metadata?.shortcode || result.shortcode !== metadata.shortcode) {
           throw new Error("The submitted result does not match the exact Reel shortcode.");
         }
 
