@@ -491,6 +491,23 @@ test("creator-grid fallback never accepts a timestamp belonging to a different R
   assert.match(result.reason, /creator Reels grid/);
 });
 
+test("Local Helper exact-response parser ignores timestamps from unrelated Reel shortcodes", () => {
+  const {
+    findExactReelObjects,
+    extractDirectTimestamps
+  } = require("../local-helper/fast-extractor");
+  const payload = {
+    items: [
+      { code: "OtherReel", taken_at_timestamp: 1796725800 },
+      { code: "TargetReel", taken_at_timestamp: 1796729400 }
+    ]
+  };
+  const matches = findExactReelObjects(payload, "TargetReel");
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].code, "TargetReel");
+  assert.equal(extractDirectTimestamps(matches[0])[0].publishedAt, "2026-12-08T11:30:00.000Z");
+});
+
 test("Render task processor reserves Fast extraction for Local Helper and keeps Slow fallback", () => {
   const source = require("node:fs").readFileSync(
     require.resolve("../services/pubRunTaskProcessor"),
