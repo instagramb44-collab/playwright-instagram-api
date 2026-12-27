@@ -397,6 +397,61 @@ async function claimNextPendingItem(workerId) {
   return claimed[0] || null;
 }
 
+async function fetchFastItemForHelper(itemId, userId) {
+  const rows = await platformRequest("scraper_job_items?" + queryString({
+    select: "id,job_id,user_id,input_url,normalized_url,item_type,status,locked_at,locked_by",
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    limit: "1"
+  }));
+  return rows[0] || null;
+}
+
+async function touchFastItemLease(itemId, userId, workerId) {
+  const updated = await platformRequest("scraper_job_items?" + queryString({
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    status: "eq.processing",
+    locked_by: "eq." + workerId
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ locked_at: new Date().toISOString() })
+  });
+  return updated.length === 1;
+}
+
+async function markFastItemForHelper(itemId, userId, workerId, patch) {
+  const owned = await platformRequest("scraper_job_items?" + queryString({
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    status: "eq.processing",
+    locked_by: "eq." + workerId
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(patch)
+  });
+  if (owned.length) return true;
+
+  // A locally checkpointed result may outlive its five-minute lease. It is
+  // safe to accept it only while the same user's item is still pending.
+  const pending = await platformRequest("scraper_job_items?" + queryString({
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    status: "eq.pending"
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(patch)
+  });
+  return pending.length === 1;
+}
+
 async function markItem(itemId, patch) {
   await platformRequest("scraper_job_items?id=eq." + encodeURIComponent(itemId), {
     method: "PATCH",
@@ -680,6 +735,9 @@ module.exports = {
   fetchRecentResearchTasksForUser,
   claimNextPendingItem,
   claimNextPendingFastItem,
+  fetchFastItemForHelper,
+  touchFastItemLease,
+  markFastItemForHelper,
   markItem,
   saveScraperResult,
   fetchJob,
