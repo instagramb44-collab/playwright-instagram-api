@@ -418,6 +418,42 @@ async function fetchFastItemForHelper(itemId, userId) {
   return rows[0] || null;
 }
 
+async function claimFastItemForHelper(itemId, userId, workerId) {
+  const scope = {
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast"
+  };
+  const lease = {
+    status: "processing",
+    locked_at: new Date().toISOString(),
+    locked_by: workerId
+  };
+
+  // Reclaim an interrupted local checkpoint only if the item is still pending.
+  const pending = await platformRequest("scraper_job_items?" + queryString({
+    ...scope,
+    status: "eq.pending"
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(lease)
+  });
+  if (pending.length === 1) return true;
+
+  // Or renew the lease already held by this exact helper instance.
+  const owned = await platformRequest("scraper_job_items?" + queryString({
+    ...scope,
+    status: "eq.processing",
+    locked_by: "eq." + workerId
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ locked_at: lease.locked_at })
+  });
+  return owned.length === 1;
+}
+
 async function touchFastItemLease(itemId, userId, workerId) {
   const updated = await platformRequest("scraper_job_items?" + queryString({
     id: "eq." + itemId,
@@ -745,6 +781,7 @@ module.exports = {
   claimNextPendingFastItem,
   fetchFastItemForHelper,
   fetchScraperResultForItem,
+  claimFastItemForHelper,
   touchFastItemLease,
   markFastItemForHelper,
   markItem,
