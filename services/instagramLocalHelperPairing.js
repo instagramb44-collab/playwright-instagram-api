@@ -105,12 +105,17 @@ async function acceptPairing(code, storageState) {
 
   try {
     await saveStorageState(pairing.user_id, storageState);
+    const helperToken = crypto.randomBytes(32).toString("base64url");
     await db(`instagram_local_pairings?id=eq.${encodeURIComponent(pairing.id)}`, {
       method: "PATCH",
       headers: { Prefer: "return=minimal" },
-      body: JSON.stringify({ status: "completed", completed_at: new Date().toISOString() })
+      body: JSON.stringify({
+        status: "completed",
+        completed_at: new Date().toISOString(),
+        helper_token_hash: hashCode(helperToken)
+      })
     });
-    return { connected: true };
+    return { connected: true, helperToken };
   } catch (error) {
     await db(`instagram_local_pairings?id=eq.${encodeURIComponent(pairing.id)}`, {
       method: "PATCH",
@@ -121,4 +126,19 @@ async function acceptPairing(code, storageState) {
   }
 }
 
-module.exports = { createPairing, getPairingStatus, acceptPairing };
+async function verifyHelperToken(token) {
+  if (typeof token !== "string" || token.length < 40 || token.length > 100) return null;
+  const rows = await db(
+    `instagram_local_pairings?select=id,user_id&id=not.is.null&helper_token_hash=eq.${encodeURIComponent(hashCode(token))}&status=eq.completed&limit=1`
+  );
+  const pairing = rows[0];
+  if (!pairing) return null;
+  await db(`instagram_local_pairings?id=eq.${encodeURIComponent(pairing.id)}`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ helper_last_seen_at: new Date().toISOString() })
+  }).catch(() => {});
+  return { userId: pairing.user_id, pairingId: pairing.id };
+}
+
+module.exports = { createPairing, getPairingStatus, acceptPairing, verifyHelperToken };
