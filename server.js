@@ -352,7 +352,7 @@ app.post("/api/instagram/local-helper/complete", async (req, res, next) => {
 // its hash is stored in the sessions project.
 async function requireLocalHelper(req, res, next) {
   const authorization = req.get("authorization") || "";
-  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  const match = authorization.match(/^Bearer\s+(.+)$/i);
   if (!match) return res.status(401).json({ error: "Local Helper authorization is required." });
   try {
     const helper = await verifyHelperToken(match[1]);
