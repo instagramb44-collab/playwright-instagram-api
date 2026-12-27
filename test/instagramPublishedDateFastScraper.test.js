@@ -496,7 +496,7 @@ test("Render task processor reserves Fast extraction for Local Helper and keeps 
     require.resolve("../services/pubRunTaskProcessor"),
     "utf8"
   );
-  assert.match(source, /claimNextPendingItem\\(WORKER_ID\\)/);
+  assert.match(source, /claimNextPendingItem\(WORKER_ID\)/);
   assert.doesNotMatch(source, /claimNextPendingFastItem/);
   assert.doesNotMatch(source, /scrapeInstagramPublishedDateFast/);
 
@@ -505,6 +505,6 @@ test("Render task processor reserves Fast extraction for Local Helper and keeps 
     "utf8"
   );
   assert.match(localWorker, /BATCH_SIZE = 5/);
-  assert.match(localWorker, /extractExactReelTimestamp\\(context, item\\.reelUrl\\)/);
+  assert.match(localWorker, /extractExactReelTimestamp\(context, item\.reelUrl\)/);
 });
 
