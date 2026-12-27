@@ -523,5 +523,14 @@ test("Render task processor reserves Fast extraction for Local Helper and keeps 
   );
   assert.match(localWorker, /BATCH_SIZE = 5/);
   assert.match(localWorker, /extractExactReelTimestamp\(context, item\.reelUrl\)/);
+  assert.match(localWorker, /resumeItemIds: checkpoint\.map/);
+
+  const server = require("node:fs").readFileSync(require.resolve("../server"), "utf8");
+  assert.match(server, /claimFastItemForHelper\(itemId, req\.localHelper\.userId, workerId\)/);
+
+  const taskStore = require("node:fs").readFileSync(require.resolve("../services/scraperTaskStore"), "utf8");
+  assert.match(taskStore, /status: "eq\.pending"/);
+  assert.match(taskStore, /locked_by: workerId/);
+  assert.match(taskStore, /async function claimFastItemForHelper/);
 });
 
