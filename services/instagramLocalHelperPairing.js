@@ -6,8 +6,8 @@ function hashCode(code) {
 }
 
 function config() {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SECRET_KEY;
+  const url = process.env.SESSIONS_SUPABASE_URL || process.env.SESSION_SUPABASE_URL || process.env.SUPABASE_URL;
+  const key = process.env.SESSIONS_SUPABASE_SECRET_KEY || process.env.SESSION_SUPABASE_SECRET_KEY || process.env.SUPABASE_SECRET_KEY;
   if (!url || !key) throw new Error("Supabase backend configuration is missing.");
   return { url: url.replace(/\/$/, ""), key };
 }
