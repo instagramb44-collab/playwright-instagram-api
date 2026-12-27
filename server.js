@@ -480,14 +480,6 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
             publishedDate: normalizedPublishedAt,
             ageHours: null
           });
-          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
-            status: "completed",
-            processed_at: new Date().toISOString(),
-            locked_at: null,
-            locked_by: null,
-            error_message: null
-          });
-          if (!marked) throw new Error("The Reel lease changed before the result was acknowledged.");
           const targets = metadata.analysisTargets?.length
             ? metadata.analysisTargets
             : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
@@ -499,18 +491,18 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
               normalizedPublishedAt
             );
           }
+          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+            status: "completed",
+            processed_at: new Date().toISOString(),
+            locked_at: null,
+            locked_by: null,
+            error_message: null
+          });
+          if (!marked) throw new Error("The Reel lease changed before the result was acknowledged.");
         } else if (result.status === "FAILED") {
           const reason = typeof result.reason === "string" && result.reason.trim()
             ? result.reason.trim().slice(0, 500)
             : "Fast extraction did not return a verified publication timestamp.";
-          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
-            status: "failed",
-            processed_at: new Date().toISOString(),
-            locked_at: null,
-            locked_by: null,
-            error_message: reason
-          });
-          if (!marked) throw new Error("The Reel lease changed before the failure was acknowledged.");
           const targets = metadata.analysisTargets?.length
             ? metadata.analysisTargets
             : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
@@ -522,6 +514,14 @@ app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async
               { status: "failed", method: "fast", error: reason }
             );
           }
+          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+            status: "failed",
+            processed_at: new Date().toISOString(),
+            locked_at: null,
+            locked_by: null,
+            error_message: reason
+          });
+          if (!marked) throw new Error("The Reel lease changed before the failure was acknowledged.");
         } else {
           throw new Error("Result status must be FOUND or FAILED.");
         }
