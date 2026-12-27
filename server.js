@@ -30,6 +30,7 @@ const {
   cancelTask,
   claimNextPendingFastItem,
   fetchFastItemForHelper,
+  fetchScraperResultForItem,
   touchFastItemLease,
   markFastItemForHelper,
   fetchJob,
@@ -394,6 +395,29 @@ app.post("/api/instagram/local-helper/worker/claim", requireLocalHelper, async (
           locked_at: null,
           locked_by: null,
           error_message: "The saved Pub Run task is missing Reel details."
+        });
+        await refreshJobProgress(item.job_id, req.localHelper.userId);
+        continue;
+      }
+      const savedResult = await fetchScraperResultForItem(item.id, req.localHelper.userId);
+      if (savedResult?.published_at && savedResult.platform_content_id === metadata.shortcode) {
+        const targets = metadata.analysisTargets?.length
+          ? metadata.analysisTargets
+          : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+        for (const target of targets) {
+          await updateCompetitorReelPublishedAt(
+            req.localHelper.userId,
+            target.analysisId,
+            target.shortcode,
+            savedResult.published_at
+          );
+        }
+        await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+          status: "completed",
+          processed_at: new Date().toISOString(),
+          locked_at: null,
+          locked_by: null,
+          error_message: null
         });
         await refreshJobProgress(item.job_id, req.localHelper.userId);
         continue;
