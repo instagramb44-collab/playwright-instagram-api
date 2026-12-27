@@ -3,7 +3,7 @@ const http = require("node:http");
 const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
-const { createPairing, getPairingStatus, acceptPairing, verifyHelperToken } = require("./services/instagramLocalHelperPairing");
+const { createPairing, getPairingStatus, acceptPairing, verifyHelperToken, revokeHelperTokens } = require("./services/instagramLocalHelperPairing");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
 const { scrapeInstagramPublishedDate } = require("./services/instagramPublishedDateScraper");
 const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
@@ -604,6 +604,7 @@ app.delete("/api/instagram/connection", requireSupabaseUser, async (req, res, ne
   try {
     await closeUserSessions(req.user.id);
     await disconnect(req.user.id);
+    await revokeHelperTokens(req.user.id);
     res.json({ status: "disconnected" });
   } catch (error) {
     next(error);
