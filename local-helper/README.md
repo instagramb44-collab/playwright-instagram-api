@@ -27,7 +27,7 @@ This helper opens the real Instagram website in a dedicated Chrome profile on th
 - The backend encrypts the received Playwright storage state using the existing Instagram session vault.
 - The helper never prints cookies or storage state.
 - The Chrome profile remains on this PC for later local reuse.
-- The helper token is separate from Instagram cookies, is stored only on this Windows user profile, and is stored hashed on the backend. Disconnecting Instagram revokes the helper token.
+- The helper token is separate from Instagram cookies. It is protected on this Windows user account using Windows DPAPI before being written locally; only its SHA-256 hash is stored in the Sessions database. Disconnecting Instagram revokes the helper token.
 - Results are checkpointed locally after every Reel. The helper uploads a batch when five outcomes are ready; interrupted batches remain on the PC and are retried on restart.
 
 ## Important
