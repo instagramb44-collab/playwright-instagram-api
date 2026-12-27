@@ -3,11 +3,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const crypto = require("node:crypto");
 const { chromium } = require("playwright");
 const { extractExactReelTimestamp } = require("./fast-extractor");
 
-const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\\/+$/, "");
+const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "local-helper-worker.json");
 const CHECKPOINT_FILE = path.join(DATA_DIR, "fast-results-pending.json");
@@ -89,7 +88,7 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
     saveCheckpoint(remaining);
     for (const itemId of accepted) activeItems.delete(itemId);
     console.log("[Local Helper] SaaS acknowledged " + accepted.size + " of " + batch.length + " result(s).");
-    return remaining.length < BATCH_SIZE;
+    return remaining.length === 0;
   } catch (error) {
     console.warn("[Local Helper] Batch upload will retry: " + error.message);
     return false;
@@ -133,6 +132,7 @@ async function runLocalHelperWorker() {
   try {
     while (true) {
       let checkpoint = readCheckpoint();
+      for (const saved of checkpoint) activeItems.set(saved.itemId, true);
 
       if (checkpoint.length >= BATCH_SIZE) {
         const uploaded = await uploadReadyBatch(credentials, checkpoint, activeItems);
@@ -143,12 +143,13 @@ async function runLocalHelperWorker() {
         checkpoint = readCheckpoint();
       }
 
+      const requestedLimit = Math.max(1, BATCH_SIZE - checkpoint.length);
       let claim;
       try {
         claim = await apiRequest(
           "/api/instagram/local-helper/worker/claim",
           credentials.token,
-          { workerId: credentials.workerId, limit: Math.max(1, BATCH_SIZE - checkpoint.length) }
+          { workerId: credentials.workerId, limit: requestedLimit }
         );
       } catch (error) {
         console.warn("[Local Helper] Cannot reach ReelData; local checkpoints are safe. " + error.message);
@@ -195,7 +196,7 @@ async function runLocalHelperWorker() {
       }
 
       // If the queue returned fewer than five items, send the final partial batch.
-      if (items.length < Math.max(1, BATCH_SIZE - checkpoint.length) && checkpoint.length) {
+      if (items.length < requestedLimit && checkpoint.length) {
         await uploadReadyBatch(credentials, checkpoint, activeItems);
       }
     }
