@@ -10,7 +10,6 @@ const {
 const { updateCompetitorReelPublishedAt, updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
 const {
   claimNextPendingItem,
-  claimNextPendingFastItem,
   markItem,
   saveScraperResult,
   fetchJob,
@@ -212,9 +211,7 @@ async function drainPubRunQueue() {
     await recoverExpiredItemLocks(5);
     await recoverExpiredFastItemLocks(5);
 
-    // Deliberately sequential: Fast and Slow share one Chromium slot.
-    // Fast items are preferred; only an explicit fallback changes an item
-    // to published_date so the unchanged Slow scraper can process it.
+    // Render handles only Slow fallback items. Fast items are claimed by Local Helper.
     while (true) {
       // Fast extraction is owned by the user's Local Helper. Render only runs Slow items.
       const item = await claimNextPendingItem(WORKER_ID);
