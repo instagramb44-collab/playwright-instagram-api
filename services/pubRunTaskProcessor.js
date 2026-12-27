@@ -3,10 +3,6 @@ const {
   scrapeInstagramPublishedDate,
   closePublishedDateBrowserSession
 } = require("./instagramPublishedDateScraper");
-const {
-  scrapeInstagramPublishedDateFast,
-  closePublishedDateFastBrowserSession
-} = require("./instagramPublishedDateFastScraper");
 const { updateCompetitorReelPublishedAt, updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
 const {
   claimNextPendingItem,
@@ -63,66 +59,36 @@ async function processClaimedItem(item) {
   }
 
   try {
-    const isFastItem = item.item_type === "published_date_fast";
     const historyTargets = metadata.analysisTargets?.length
       ? metadata.analysisTargets
       : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
-    const extractionMethod = isFastItem ? "fast" : "slow";
     for (const target of historyTargets) {
       await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
         status: "processing",
-        method: extractionMethod
+        method: "slow"
       });
     }
 
     if (!job.started_at) {
-      await updateJob(job.id, job.user_id, { status: "processing", started_at: new Date().toISOString() });
-    }
-
-    // Both methods share the one Render Chromium slot. Close the other method's
-    // idle context before switching engines so Fast and Slow never compete for memory.
-    if (isFastItem) {
-      await closePublishedDateBrowserSession();
-    } else {
-      await closePublishedDateFastBrowserSession();
-    }
-
-    // The existing Slow scraper call and its extraction logic remain unchanged.
-    const result = isFastItem
-      ? await scrapeInstagramPublishedDateFast(item.user_id, item.normalized_url, metadata.username)
-      : await scrapeInstagramPublishedDate(
-          item.user_id,
-          item.normalized_url,
-          metadata.username
-        );
-
-    // A Fast miss is a real failed item, not a completed/unavailable result.
-    // It is left for the user's explicit Run Failed Reels Using Slow action.
-    if (isFastItem && (result.status !== "completed" || !result.publishedDate)) {
-      const errorMessage = (result.reason || "Fast extraction did not return a verified publication date.").slice(0, 500);
-      await markItem(item.id, {
-        status: "failed",
-        processed_at: new Date().toISOString(),
-        locked_at: null,
-        locked_by: null,
-        error_message: errorMessage
+      await updateJob(job.id, job.user_id, {
+        status: "processing",
+        started_at: new Date().toISOString()
       });
-      for (const target of historyTargets) {
-        await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
-          status: "failed",
-          method: extractionMethod,
-          error: errorMessage
-        });
-      }
-      return;
     }
 
-    await saveScraperResult(item, metadata, result);
+    // Render is reserved for the unchanged Slow fallback path.
+    const result = await scrapeInstagramPublishedDate(
+      item.user_id,
+      item.normalized_url,
+      metadata.username
+    );
+
+    await saveScraperResult(item, {
+      ...metadata,
+      extractionSource: metadata.extractionSource || "SLOW_FALLBACK"
+    }, result);
 
     if (result.status === "completed" && result.publishedDate) {
-      const historyTargets = metadata.analysisTargets?.length
-        ? metadata.analysisTargets
-        : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
       for (const target of historyTargets) {
         await updateCompetitorReelPublishedAt(
           item.user_id,
@@ -145,8 +111,8 @@ async function processClaimedItem(item) {
     if (result.status !== "completed" || !result.publishedDate) {
       for (const target of historyTargets) {
         await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
-          status: isFastItem ? "failed" : "unavailable",
-          method: extractionMethod,
+          status: "unavailable",
+          method: "slow",
           error: "Instagram did not provide a verified publication date."
         });
       }
@@ -172,7 +138,7 @@ async function processClaimedItem(item) {
       for (const target of historyTargets) {
         await updateCompetitorReelPubRunState(item.user_id, target.analysisId, target.shortcode, {
           status: retry ? "waiting" : "failed",
-          method: item.item_type === "published_date_fast" ? "fast" : "slow",
+          method: "slow",
           error: retry ? null : message
         }).catch(stateError => {
           console.warn("[Pub Run] Unable to synchronize shared Reel status:", stateError.message);
@@ -228,9 +194,6 @@ async function drainPubRunQueue() {
   } finally {
     await closePublishedDateBrowserSession().catch(error => {
       console.warn("[Pub Run] Reusable browser session cleanup failed:", error.message);
-    });
-    await closePublishedDateFastBrowserSession().catch(error => {
-      console.warn("[Pub Run Fast] Reusable browser session cleanup failed:", error.message);
     });
     draining = false;
     if (wakeRequested) {
