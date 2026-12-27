@@ -397,6 +397,16 @@ async function claimNextPendingItem(workerId) {
   return claimed[0] || null;
 }
 
+async function fetchScraperResultForItem(itemId, userId) {
+  const rows = await platformRequest("scraper_results?" + queryString({
+    select: "job_item_id,published_at",
+    job_item_id: "eq." + itemId,
+    user_id: "eq." + userId,
+    limit: "1"
+  }));
+  return rows[0] || null;
+}
+
 async function fetchFastItemForHelper(itemId, userId) {
   const rows = await platformRequest("scraper_job_items?" + queryString({
     select: "id,job_id,user_id,input_url,normalized_url,item_type,status,locked_at,locked_by",
@@ -746,6 +756,7 @@ module.exports = {
   claimNextPendingItem,
   claimNextPendingFastItem,
   fetchFastItemForHelper,
+  fetchScraperResultForItem,
   touchFastItemLease,
   markFastItemForHelper,
   markItem,
