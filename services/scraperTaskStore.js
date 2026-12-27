@@ -434,6 +434,8 @@ async function touchFastItemLease(itemId, userId, workerId) {
 }
 
 async function markFastItemForHelper(itemId, userId, workerId, patch) {
+  // A result may only finalize an item while this exact helper still owns
+  // the active processing lease. Pending items must be claimed again first.
   const owned = await platformRequest("scraper_job_items?" + queryString({
     id: "eq." + itemId,
     user_id: "eq." + userId,
@@ -445,21 +447,7 @@ async function markFastItemForHelper(itemId, userId, workerId, patch) {
     headers: { Prefer: "return=representation" },
     body: JSON.stringify(patch)
   });
-  if (owned.length) return true;
-
-  // A locally checkpointed result may outlive its five-minute lease. It is
-  // safe to accept it only while the same user's item is still pending.
-  const pending = await platformRequest("scraper_job_items?" + queryString({
-    id: "eq." + itemId,
-    user_id: "eq." + userId,
-    item_type: "eq.published_date_fast",
-    status: "eq.pending"
-  }), {
-    method: "PATCH",
-    headers: { Prefer: "return=representation" },
-    body: JSON.stringify(patch)
-  });
-  return pending.length === 1;
+  return owned.length === 1;
 }
 
 async function markItem(itemId, patch) {
