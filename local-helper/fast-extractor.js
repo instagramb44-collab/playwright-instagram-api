@@ -15,7 +15,7 @@ const TIMESTAMP_FIELDS = [
 ];
 
 function normalizeTimestamp(value) {
-  if (typeof value === "string" && !/^\\d+$/.test(value)) {
+  if (typeof value === "string" && !/^\d+$/.test(value)) {
     const parsed = Date.parse(value);
     return Number.isNaN(parsed) ? null : parsed;
   }
@@ -59,7 +59,7 @@ function extractDirectTimestamps(object) {
 }
 
 async function extractExactReelTimestamp(context, reelUrl) {
-  const urlMatch = reelUrl.match(/instagram\\.com\\/(?:reel|reels|p)\\/([^/?#]+)/i);
+  const urlMatch = reelUrl.match(/instagram\.com\/(?:reel|reels|p)\/([^/?#]+)/i);
   if (!urlMatch) {
     return { status: "FAILED", reason: "Invalid Instagram Reel URL" };
   }
@@ -73,9 +73,9 @@ async function extractExactReelTimestamp(context, reelUrl) {
       try {
         const responseUrl = response.url();
         if (!responseUrl.includes("instagram.com")) return;
-        if (!/graphql|api\\/v1|media|reel/i.test(responseUrl)) return;
+        if (!/graphql|api\/v1|media|reel/i.test(responseUrl)) return;
         const contentType = response.headers()["content-type"] || "";
-        if (!/json|javascript|text\\/plain/i.test(contentType)) return;
+        if (!/json|javascript|text\/plain/i.test(contentType)) return;
         const body = await response.text();
         if (!body || body.length > 15000000) return;
         let data;
