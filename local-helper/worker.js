@@ -90,6 +90,7 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
     console.log("[Local Helper] SaaS acknowledged " + accepted.size + " of " + batch.length + " result(s).");
     return remaining.length === 0;
   } catch (error) {
+    if (error.status === 401) throw error;
     console.warn("[Local Helper] Batch upload will retry: " + error.message);
     return false;
   }
@@ -152,6 +153,7 @@ async function runLocalHelperWorker() {
           { workerId: credentials.workerId, limit: requestedLimit }
         );
       } catch (error) {
+        if (error.status === 401) throw error;
         console.warn("[Local Helper] Cannot reach ReelData; local checkpoints are safe. " + error.message);
         await sleep(POLL_INTERVAL_MS);
         continue;
