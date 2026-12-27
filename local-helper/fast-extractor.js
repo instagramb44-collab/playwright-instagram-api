@@ -129,4 +129,9 @@ async function extractExactReelTimestamp(context, reelUrl) {
   }
 }
 
-module.exports = { extractExactReelTimestamp };
+module.exports = {
+  extractExactReelTimestamp,
+  normalizeTimestamp,
+  findExactReelObjects,
+  extractDirectTimestamps
+};
