@@ -160,7 +160,8 @@ async function runLocalHelperWorker() {
       const items = Array.isArray(claim.items) ? claim.items : [];
       if (!items.length) {
         if (checkpoint.length) {
-          await uploadReadyBatch(credentials, checkpoint, activeItems);
+          const uploaded = await uploadReadyBatch(credentials, checkpoint, activeItems);
+          if (!uploaded) await sleep(POLL_INTERVAL_MS);
         } else {
           await sleep(POLL_INTERVAL_MS);
         }
