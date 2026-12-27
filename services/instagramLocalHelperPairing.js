@@ -35,6 +35,7 @@ async function db(path, options = {}) {
 
 async function createPairing(userId) {
   if (!userId) throw new Error("A verified user is required.");
+  await revokeHelperTokens(userId);
   const code = crypto.randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
   const inserted = await db("instagram_local_pairings", {
@@ -126,6 +127,15 @@ async function acceptPairing(code, storageState) {
   }
 }
 
+async function revokeHelperTokens(userId) {
+  if (!userId) return;
+  await db(`instagram_local_pairings?user_id=eq.${encodeURIComponent(userId)}&helper_token_hash=not.is.null`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ helper_token_hash: null })
+  });
+}
+
 async function verifyHelperToken(token) {
   if (typeof token !== "string" || token.length < 40 || token.length > 100) return null;
   const rows = await db(
@@ -141,4 +151,4 @@ async function verifyHelperToken(token) {
   return { userId: pairing.user_id, pairingId: pairing.id };
 }
 
-module.exports = { createPairing, getPairingStatus, acceptPairing, verifyHelperToken };
+module.exports = { createPairing, getPairingStatus, acceptPairing, verifyHelperToken, revokeHelperTokens };
