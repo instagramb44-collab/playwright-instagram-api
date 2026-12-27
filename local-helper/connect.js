@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { chromium } = require("playwright");
 const { runLocalHelperWorker } = require("./worker");
+const { protectToken } = require("./secure-store");
 
 const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
@@ -58,8 +59,9 @@ async function main() {
       throw new Error(result.error || `Session transfer failed (HTTP ${response.status}).`);
     }
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    const protectedToken = protectToken(result.helperToken);
     fs.writeFileSync(TOKEN_FILE, JSON.stringify({
-      token: result.helperToken,
+      encryptedToken: protectedToken,
       workerId: crypto.randomUUID()
     }, null, 2), { mode: 0o600 });
     console.log("Instagram browser session transferred. ReelData should now show Connected.");
