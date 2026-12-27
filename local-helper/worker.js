@@ -151,7 +151,11 @@ async function runLocalHelperWorker() {
         claim = await apiRequest(
           "/api/instagram/local-helper/worker/claim",
           credentials.token,
-          { workerId: credentials.workerId, limit: requestedLimit }
+          {
+            workerId: credentials.workerId,
+            limit: requestedLimit,
+            resumeItemIds: checkpoint.map(item => item.itemId)
+          }
         );
       } catch (error) {
         if (error.status === 401) throw error;
