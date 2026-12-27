@@ -5,6 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { chromium } = require("playwright");
 const { extractExactReelTimestamp } = require("./fast-extractor");
+const { unprotectToken } = require("./secure-store");
 
 const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
@@ -28,10 +29,10 @@ function readJson(filePath, fallback) {
 
 function readCredentials() {
   const value = readJson(CREDENTIALS_FILE, null);
-  if (!value || typeof value.token !== "string" || typeof value.workerId !== "string") {
-    throw new Error("Local Helper is not paired yet. Start it with a one-time pairing code first.");
+  if (!value || typeof value.encryptedToken !== "string" || typeof value.workerId !== "string") {
+    throw new Error("Local Helper credential is missing or not protected. Pair Local Helper again from ReelData.");
   }
-  return value;
+  return { token: unprotectToken(value.encryptedToken), workerId: value.workerId };
 }
 
 function readCheckpoint() {
