@@ -336,11 +336,12 @@ async function fetchRecentResearchTasksForUser(userId, limit = 20) {
   return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
 }
 
-async function claimNextPendingFastItem(workerId) {
+async function claimNextPendingFastItem(workerId, userId = null) {
   const candidates = await platformRequest("scraper_job_items?" + queryString({
     select: "id,job_id,user_id,input_url,normalized_url,item_type,attempt_count,max_attempts",
     status: "eq.pending",
     item_type: "eq.published_date_fast",
+    ...(userId ? { user_id: "eq." + userId } : {}),
     available_at: "lte." + new Date().toISOString(),
     order: "created_at.asc",
     limit: "1"
@@ -531,17 +532,20 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
     locked_at: "lt." + cutoff
   }));
   for (const item of expired) {
+    // A disconnected Local Helper must not turn valid work into a failed Fast
+    // result. Return the item to the shared queue so the next helper can resume.
     await markItem(item.id, {
-      status: "failed",
-      processed_at: new Date().toISOString(),
+      status: "pending",
+      available_at: new Date().toISOString(),
+      processed_at: null,
       locked_at: null,
       locked_by: null,
-      error_message: "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
+      error_message: null
     });
     await syncRecoveredPubRunSharedState(
       { ...item, item_type: "published_date_fast" },
-      "failed",
-      "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
+      "waiting",
+      null
     ).catch(error => console.warn("[Pub Run Fast] Unable to synchronize recovered Reel status:", error.message));
     await refreshJobProgress(item.job_id, item.user_id);
   }
@@ -617,14 +621,14 @@ async function getNextQueueWakeDelayMs() {
     platformRequest("scraper_job_items?" + queryString({
       select: "available_at",
       status: "eq.pending",
-      item_type: "in.(published_date,published_date_fast)",
+      item_type: "eq.published_date",
       order: "available_at.asc",
       limit: "1"
     })),
     platformRequest("scraper_job_items?" + queryString({
       select: "locked_at",
       status: "eq.processing",
-      item_type: "in.(published_date,published_date_fast)",
+      item_type: "eq.published_date",
       order: "locked_at.asc",
       limit: "1"
     }))
