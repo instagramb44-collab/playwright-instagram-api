@@ -1,4 +1,4 @@
-const DEFAULT_MAX_ACTIVE_BROWSERS = 1;
+const DEFAULT_MAX_ACTIVE_BROWSERS = 2;
 const configuredMax = Number.parseInt(process.env.MAX_ACTIVE_BROWSER_INSTANCES || "", 10);
 const MAX_ACTIVE_BROWSERS =
   Number.isInteger(configuredMax) && configuredMax >= 1 && configuredMax <= 4

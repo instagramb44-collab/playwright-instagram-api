@@ -108,24 +108,36 @@ test("browser frames and inputs are restricted to the owning user", async () => 
   await sessions.closeOwnedSession(sessionId, "owner");
 });
 
-test("allows only one Chromium login session across users by default", async () => {
+test("allows two Chromium login sessions across users and rejects a third by default", async () => {
   const first = await sessions.startLoginSession("multi-user-1");
-  await assert.rejects(
-    sessions.startLoginSession("multi-user-2"),
-    error => error.status === 429 && error.code === "INSTAGRAM_BROWSER_CAPACITY"
-  );
-  assert.equal(await sessions.getFrame(first.sessionId, "multi-user-1") instanceof Buffer, true);
-  await sessions.closeOwnedSession(first.sessionId, "multi-user-1");
+  const second = await sessions.startLoginSession("multi-user-2");
+  try {
+    await assert.rejects(
+      sessions.startLoginSession("multi-user-3"),
+      error => error.status === 429 && error.code === "INSTAGRAM_BROWSER_CAPACITY"
+    );
+    assert.equal(await sessions.getFrame(first.sessionId, "multi-user-1") instanceof Buffer, true);
+    assert.equal(await sessions.getFrame(second.sessionId, "multi-user-2") instanceof Buffer, true);
+  } finally {
+    await sessions.closeOwnedSession(first.sessionId, "multi-user-1");
+    await sessions.closeOwnedSession(second.sessionId, "multi-user-2");
+  }
 });
 
-test("returns HTTP 429 when the shared browser slot is occupied", async () => {
+test("returns HTTP 429 when both shared browser slots are occupied", async () => {
   const first = await sessions.startLoginSession("capacity-user-1");
-  await assert.rejects(
-    sessions.startLoginSession("capacity-user-2"),
-    error => error.status === 429 && error.code === "INSTAGRAM_BROWSER_CAPACITY"
-  );
-  assert.equal(await sessions.getFrame(first.sessionId, "capacity-user-1") instanceof Buffer, true);
-  await sessions.closeOwnedSession(first.sessionId, "capacity-user-1");
+  const second = await sessions.startLoginSession("capacity-user-2");
+  try {
+    await assert.rejects(
+      sessions.startLoginSession("capacity-user-3"),
+      error => error.status === 429 && error.code === "INSTAGRAM_BROWSER_CAPACITY"
+    );
+    assert.equal(await sessions.getFrame(first.sessionId, "capacity-user-1") instanceof Buffer, true);
+    assert.equal(await sessions.getFrame(second.sessionId, "capacity-user-2") instanceof Buffer, true);
+  } finally {
+    await sessions.closeOwnedSession(first.sessionId, "capacity-user-1");
+    await sessions.closeOwnedSession(second.sessionId, "capacity-user-2");
+  }
 });
 
 test("only saves storage state when an Instagram session cookie exists", async () => {
