@@ -399,7 +399,7 @@ async function claimNextPendingItem(workerId) {
 
 async function fetchScraperResultForItem(itemId, userId) {
   const rows = await platformRequest("scraper_results?" + queryString({
-    select: "job_item_id,published_at",
+    select: "job_item_id,published_at,platform_content_id",
     job_item_id: "eq." + itemId,
     user_id: "eq." + userId,
     limit: "1"
