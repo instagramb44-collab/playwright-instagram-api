@@ -16,3 +16,11 @@ create index if not exists instagram_local_pairings_user_created_idx
 
 alter table public.instagram_local_pairings enable row level security;
 -- No client policies: only the backend service-role key may access this table.
+
+
+-- Scoped bearer token for the paired Windows Local Helper worker.
+-- The raw token is returned once by the pairing completion endpoint; only its
+-- SHA-256 hash is persisted in the sessions project.
+alter table public.instagram_local_pairings
+  add column if not exists helper_token_hash text unique,
+  add column if not exists helper_last_seen_at timestamptz;

@@ -336,11 +336,12 @@ async function fetchRecentResearchTasksForUser(userId, limit = 20) {
   return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
 }
 
-async function claimNextPendingFastItem(workerId) {
+async function claimNextPendingFastItem(workerId, userId = null) {
   const candidates = await platformRequest("scraper_job_items?" + queryString({
     select: "id,job_id,user_id,input_url,normalized_url,item_type,attempt_count,max_attempts",
     status: "eq.pending",
     item_type: "eq.published_date_fast",
+    ...(userId ? { user_id: "eq." + userId } : {}),
     available_at: "lte." + new Date().toISOString(),
     order: "created_at.asc",
     limit: "1"
@@ -394,6 +395,95 @@ async function claimNextPendingItem(workerId) {
     })
   });
   return claimed[0] || null;
+}
+
+async function fetchScraperResultForItem(itemId, userId) {
+  const rows = await platformRequest("scraper_results?" + queryString({
+    select: "job_item_id,published_at,platform_content_id",
+    job_item_id: "eq." + itemId,
+    user_id: "eq." + userId,
+    limit: "1"
+  }));
+  return rows[0] || null;
+}
+
+async function fetchFastItemForHelper(itemId, userId) {
+  const rows = await platformRequest("scraper_job_items?" + queryString({
+    select: "id,job_id,user_id,input_url,normalized_url,item_type,status,locked_at,locked_by",
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    limit: "1"
+  }));
+  return rows[0] || null;
+}
+
+async function claimFastItemForHelper(itemId, userId, workerId) {
+  const scope = {
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast"
+  };
+  const lease = {
+    status: "processing",
+    locked_at: new Date().toISOString(),
+    locked_by: workerId
+  };
+
+  // Reclaim an interrupted local checkpoint only if the item is still pending.
+  const pending = await platformRequest("scraper_job_items?" + queryString({
+    ...scope,
+    status: "eq.pending"
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(lease)
+  });
+  if (pending.length === 1) return true;
+
+  // Or renew the lease already held by this exact helper instance.
+  const owned = await platformRequest("scraper_job_items?" + queryString({
+    ...scope,
+    status: "eq.processing",
+    locked_by: "eq." + workerId
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ locked_at: lease.locked_at })
+  });
+  return owned.length === 1;
+}
+
+async function touchFastItemLease(itemId, userId, workerId) {
+  const updated = await platformRequest("scraper_job_items?" + queryString({
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    status: "eq.processing",
+    locked_by: "eq." + workerId
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({ locked_at: new Date().toISOString() })
+  });
+  return updated.length === 1;
+}
+
+async function markFastItemForHelper(itemId, userId, workerId, patch) {
+  // A result may only finalize an item while this exact helper still owns
+  // the active processing lease. Pending items must be claimed again first.
+  const owned = await platformRequest("scraper_job_items?" + queryString({
+    id: "eq." + itemId,
+    user_id: "eq." + userId,
+    item_type: "eq.published_date_fast",
+    status: "eq.processing",
+    locked_by: "eq." + workerId
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(patch)
+  });
+  return owned.length === 1;
 }
 
 async function markItem(itemId, patch) {
@@ -531,17 +621,30 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
     locked_at: "lt." + cutoff
   }));
   for (const item of expired) {
-    await markItem(item.id, {
-      status: "failed",
-      processed_at: new Date().toISOString(),
-      locked_at: null,
-      locked_by: null,
-      error_message: "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
+    // Compare-and-set against the old lease so a concurrent heartbeat cannot
+    // be overwritten by recovery.
+    const requeued = await platformRequest("scraper_job_items?" + queryString({
+      id: "eq." + item.id,
+      status: "eq.processing",
+      item_type: "eq.published_date_fast",
+      locked_at: "lt." + cutoff
+    }), {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        status: "pending",
+        available_at: new Date().toISOString(),
+        processed_at: null,
+        locked_at: null,
+        locked_by: null,
+        error_message: null
+      })
     });
+    if (!requeued.length) continue;
     await syncRecoveredPubRunSharedState(
       { ...item, item_type: "published_date_fast" },
-      "failed",
-      "The Fast extraction stopped before this Reel finished. Run failed Reels using Slow when ready."
+      "waiting",
+      null
     ).catch(error => console.warn("[Pub Run Fast] Unable to synchronize recovered Reel status:", error.message));
     await refreshJobProgress(item.job_id, item.user_id);
   }
@@ -617,14 +720,14 @@ async function getNextQueueWakeDelayMs() {
     platformRequest("scraper_job_items?" + queryString({
       select: "available_at",
       status: "eq.pending",
-      item_type: "in.(published_date,published_date_fast)",
+      item_type: "eq.published_date",
       order: "available_at.asc",
       limit: "1"
     })),
     platformRequest("scraper_job_items?" + queryString({
       select: "locked_at",
       status: "eq.processing",
-      item_type: "in.(published_date,published_date_fast)",
+      item_type: "eq.published_date",
       order: "locked_at.asc",
       limit: "1"
     }))
@@ -676,6 +779,11 @@ module.exports = {
   fetchRecentResearchTasksForUser,
   claimNextPendingItem,
   claimNextPendingFastItem,
+  fetchFastItemForHelper,
+  fetchScraperResultForItem,
+  claimFastItemForHelper,
+  touchFastItemLease,
+  markFastItemForHelper,
   markItem,
   saveScraperResult,
   fetchJob,

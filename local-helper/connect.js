@@ -7,10 +7,17 @@ const readline = require("node:readline");
 const path = require("node:path");
 const os = require("node:os");
 const fs = require("node:fs");
+const crypto = require("node:crypto");
 const { chromium } = require("playwright");
+const { runLocalHelperWorker } = require("./worker");
+const { protectToken } = require("./secure-store");
 
 const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
-const PROFILE_DIR = path.join(os.homedir(), ".reeldata", "instagram-chrome");
+const DATA_DIR = path.join(os.homedir(), ".reeldata");
+const TOKEN_FILE = path.join(DATA_DIR, "local-helper-worker.json");
+const TEST_PROFILE_DIR = path.join(os.homedir(), "Desktop", "instagram-reel-research", ".ig-fast-profile");
+const PROFILE_DIR = process.env.REELDATA_IG_PROFILE_DIR ||
+  (fs.existsSync(TEST_PROFILE_DIR) ? TEST_PROFILE_DIR : path.join(DATA_DIR, "instagram-chrome"));
 
 function ask(question) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -18,7 +25,13 @@ function ask(question) {
 }
 
 async function main() {
-  const pairingCode = (process.env.REELDATA_PAIRING_CODE || process.argv[2] || await ask("Paste the one-time pairing code shown in ReelData: ")).trim();
+  const suppliedPairingCode = (process.env.REELDATA_PAIRING_CODE || process.argv[2] || "").trim();
+  if (!suppliedPairingCode && fs.existsSync(TOKEN_FILE)) {
+    console.log("Existing Local Helper pairing found. Resuming pending Fast work.");
+    await runLocalHelperWorker();
+    return;
+  }
+  const pairingCode = (suppliedPairingCode || await ask("Paste the one-time pairing code shown in ReelData: ")).trim();
   if (!pairingCode) throw new Error("A one-time ReelData pairing code is required.");
 
   fs.mkdirSync(PROFILE_DIR, { recursive: true, mode: 0o700 });
@@ -42,14 +55,22 @@ async function main() {
       body: JSON.stringify({ pairingCode, storageState: state })
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok || result.status !== "connected") {
+    if (!response.ok || result.status !== "connected" || typeof result.helperToken !== "string") {
       throw new Error(result.error || `Session transfer failed (HTTP ${response.status}).`);
     }
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    const protectedToken = protectToken(result.helperToken);
+    fs.writeFileSync(TOKEN_FILE, JSON.stringify({
+      encryptedToken: protectedToken,
+      workerId: crypto.randomUUID()
+    }, null, 2), { mode: 0o600 });
     console.log("Instagram browser session transferred. ReelData should now show Connected.");
-    console.log("The local Chrome profile remains on this PC so you can reuse the browser login.");
+    console.log("Local Helper is now ready to process Reels Research Fast in batches of five.");
   } finally {
     await context.close();
   }
+
+  await runLocalHelperWorker();
 }
 
 main().catch(error => {

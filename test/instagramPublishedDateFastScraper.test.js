@@ -491,11 +491,46 @@ test("creator-grid fallback never accepts a timestamp belonging to a different R
   assert.match(result.reason, /creator Reels grid/);
 });
 
-test("Fast worker passes the saved creator username into the Fast scraper", () => {
+test("Local Helper exact-response parser ignores timestamps from unrelated Reel shortcodes", () => {
+  const {
+    findExactReelObjects,
+    extractDirectTimestamps
+  } = require("../local-helper/fast-extractor");
+  const payload = {
+    items: [
+      { code: "OtherReel", taken_at_timestamp: 1796725800 },
+      { code: "TargetReel", taken_at_timestamp: 1796729400 }
+    ]
+  };
+  const matches = findExactReelObjects(payload, "TargetReel");
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].code, "TargetReel");
+  assert.equal(extractDirectTimestamps(matches[0])[0].publishedAt, "2026-12-08T11:30:00.000Z");
+});
+
+test("Render task processor reserves Fast extraction for Local Helper and keeps Slow fallback", () => {
   const source = require("node:fs").readFileSync(
     require.resolve("../services/pubRunTaskProcessor"),
     "utf8"
   );
-  assert.match(source, /scrapeInstagramPublishedDateFast\(item\.user_id, item\.normalized_url, metadata\.username\)/);
+  assert.match(source, /claimNextPendingItem\(WORKER_ID\)/);
+  assert.doesNotMatch(source, /claimNextPendingFastItem/);
+  assert.doesNotMatch(source, /scrapeInstagramPublishedDateFast/);
+
+  const localWorker = require("node:fs").readFileSync(
+    require.resolve("../local-helper/worker"),
+    "utf8"
+  );
+  assert.match(localWorker, /BATCH_SIZE = 5/);
+  assert.match(localWorker, /extractExactReelTimestamp\(context, item\.reelUrl\)/);
+  assert.match(localWorker, /resumeItemIds: checkpoint\.map/);
+
+  const server = require("node:fs").readFileSync(require.resolve("../server"), "utf8");
+  assert.match(server, /claimFastItemForHelper\(itemId, req\.localHelper\.userId, workerId\)/);
+
+  const taskStore = require("node:fs").readFileSync(require.resolve("../services/scraperTaskStore"), "utf8");
+  assert.match(taskStore, /status: "eq\.pending"/);
+  assert.match(taskStore, /locked_by: workerId/);
+  assert.match(taskStore, /async function claimFastItemForHelper/);
 });
 
