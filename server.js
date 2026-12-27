@@ -3,7 +3,7 @@ const http = require("node:http");
 const { randomUUID } = require("crypto");
 const { requireSupabaseUser } = require("./middleware/requireSupabaseUser");
 const { getConnectionStatus, disconnect } = require("./services/instagramConnectionStore");
-const { createPairing, getPairingStatus, acceptPairing } = require("./services/instagramLocalHelperPairing");
+const { createPairing, getPairingStatus, acceptPairing, verifyHelperToken } = require("./services/instagramLocalHelperPairing");
 const { lookupReelCreator } = require("./services/instagramReelLookup");
 const { scrapeInstagramPublishedDate } = require("./services/instagramPublishedDateScraper");
 const { analyzeInstagramCompetitor, normalizeInstagramProfileInput } = require("./services/instagramCompetitorAnalysis");
@@ -13,6 +13,7 @@ const {
   fetchCompetitorAnalysisHistory,
   fetchCompetitorAnalysisById,
   updateCompetitorReelPublishedAt,
+  updateCompetitorReelPubRunState,
   failStaleCompetitorAnalyses
 } = require("./services/competitorAnalysisHistoryStore");
 const { loadStorageState } = require("./services/instagramConnectionStore");
@@ -26,7 +27,15 @@ const {
   fetchRecentFastTasksForUser,
   fetchRecentResearchTasksForUser,
   prepareFastTaskSlowFallback,
-  cancelTask
+  cancelTask,
+  claimNextPendingFastItem,
+  fetchFastItemForHelper,
+  touchFastItemLease,
+  markFastItemForHelper,
+  fetchJob,
+  updateJob,
+  saveScraperResult,
+  refreshJobProgress
 } = require("./services/scraperTaskStore");
 const {
   startPubRunTaskProcessor,
@@ -330,9 +339,208 @@ app.post("/api/instagram/local-helper/complete", async (req, res, next) => {
     if (JSON.stringify(storageState || {}).length > 800000) {
       return res.status(413).json({ error: "Browser session payload is too large." });
     }
-    await acceptPairing(pairingCode, storageState);
+    const paired = await acceptPairing(pairingCode, storageState);
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ status: "connected" });
+    return res.json({ status: "connected", helperToken: paired.helperToken });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// Local Helper worker authentication is independent from Instagram cookies and
+// from the user's Supabase browser session. The bearer token is random and only
+// its hash is stored in the sessions project.
+async function requireLocalHelper(req, res, next) {
+  const authorization = req.get("authorization") || "";
+  const match = authorization.match(/^Bearer\\s+(.+)$/i);
+  if (!match) return res.status(401).json({ error: "Local Helper authorization is required." });
+  try {
+    const helper = await verifyHelperToken(match[1]);
+    if (!helper) return res.status(401).json({ error: "Local Helper token is invalid or revoked." });
+    req.localHelper = helper;
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+}
+
+app.post("/api/instagram/local-helper/worker/claim", requireLocalHelper, async (req, res, next) => {
+  try {
+    const workerId = typeof req.body?.workerId === "string" ? req.body.workerId.trim() : "";
+    const limit = Number.isInteger(req.body?.limit) ? req.body.limit : 5;
+    if (!/^[A-Za-z0-9_-]{12,80}$/.test(workerId) || limit < 1 || limit > 5) {
+      return res.status(400).json({ error: "A valid worker ID and batch size from 1 to 5 are required." });
+    }
+    const items = [];
+    for (let index = 0; index < limit; index += 1) {
+      const item = await claimNextPendingFastItem(workerId, req.localHelper.userId);
+      if (!item) break;
+      const job = await fetchJob(item.job_id, req.localHelper.userId);
+      if (!job || job.status === "cancelled") {
+        await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+          status: "skipped",
+          processed_at: new Date().toISOString(),
+          locked_at: null,
+          locked_by: null,
+          error_message: "Task was cancelled before this Reel started."
+        });
+        continue;
+      }
+      const metadata = job.request_metadata?.item_metadata?.[item.normalized_url];
+      if (!metadata?.username || !metadata?.shortcode) {
+        await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+          status: "failed",
+          processed_at: new Date().toISOString(),
+          locked_at: null,
+          locked_by: null,
+          error_message: "The saved Pub Run task is missing Reel details."
+        });
+        await refreshJobProgress(item.job_id, req.localHelper.userId);
+        continue;
+      }
+      if (!job.started_at) {
+        await updateJob(job.id, req.localHelper.userId, {
+          status: "processing",
+          started_at: new Date().toISOString()
+        });
+      }
+      items.push({
+        itemId: item.id,
+        jobId: item.job_id,
+        reelUrl: item.normalized_url,
+        username: metadata.username,
+        shortcode: metadata.shortcode,
+        analysisId: metadata.analysisId || null,
+        analysisTargets: Array.isArray(metadata.analysisTargets) ? metadata.analysisTargets : null
+      });
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ items, batchSize: 5 });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.post("/api/instagram/local-helper/worker/heartbeat", requireLocalHelper, async (req, res, next) => {
+  try {
+    const workerId = typeof req.body?.workerId === "string" ? req.body.workerId.trim() : "";
+    const itemIds = Array.isArray(req.body?.itemIds) ? req.body.itemIds : [];
+    if (!/^[A-Za-z0-9_-]{12,80}$/.test(workerId) || itemIds.length > 5 ||
+        itemIds.some(id => typeof id !== "string")) {
+      return res.status(400).json({ error: "Invalid Local Helper heartbeat payload." });
+    }
+    const renewed = [];
+    for (const itemId of itemIds) {
+      if (await touchFastItemLease(itemId, req.localHelper.userId, workerId)) renewed.push(itemId);
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ renewed });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.post("/api/instagram/local-helper/worker/results", requireLocalHelper, async (req, res, next) => {
+  try {
+    const workerId = typeof req.body?.workerId === "string" ? req.body.workerId.trim() : "";
+    const results = Array.isArray(req.body?.results) ? req.body.results : [];
+    if (!/^[A-Za-z0-9_-]{12,80}$/.test(workerId) || results.length < 1 || results.length > 5) {
+      return res.status(400).json({ error: "Submit between one and five Local Helper results." });
+    }
+
+    const acknowledgements = [];
+    const changedJobs = new Set();
+    for (const result of results) {
+      try {
+        const itemId = typeof result?.itemId === "string" ? result.itemId : "";
+        const item = await fetchFastItemForHelper(itemId, req.localHelper.userId);
+        if (!item) throw new Error("Fast task item not found.");
+        if (item.status === "completed" || item.status === "failed" || item.status === "skipped") {
+          acknowledgements.push({ itemId, accepted: true, alreadyFinal: true });
+          continue;
+        }
+        if (item.status === "processing" && item.locked_by !== workerId) {
+          throw new Error("This Reel is leased by another Local Helper.");
+        }
+        const job = await fetchJob(item.job_id, req.localHelper.userId);
+        const metadata = job?.request_metadata?.item_metadata?.[item.normalized_url];
+        if (!job || !metadata?.shortcode || result.shortcode !== metadata.shortcode) {
+          throw new Error("The submitted result does not match the exact Reel shortcode.");
+        }
+
+        if (result.status === "FOUND") {
+          const publishedAt = typeof result.publishedAt === "string" ? result.publishedAt : "";
+          const parsedDate = Date.parse(publishedAt);
+          if (!publishedAt || !Number.isFinite(parsedDate)) {
+            throw new Error("A valid publication timestamp is required for a successful result.");
+          }
+          const normalizedPublishedAt = new Date(parsedDate).toISOString();
+          await saveScraperResult(item, { ...metadata, extractionSource: "FAST" }, {
+            status: "completed",
+            publishedDate: normalizedPublishedAt,
+            ageHours: null
+          });
+          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+            status: "completed",
+            processed_at: new Date().toISOString(),
+            locked_at: null,
+            locked_by: null,
+            error_message: null
+          });
+          if (!marked) throw new Error("The Reel lease changed before the result was acknowledged.");
+          const targets = metadata.analysisTargets?.length
+            ? metadata.analysisTargets
+            : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+          for (const target of targets) {
+            await updateCompetitorReelPublishedAt(
+              req.localHelper.userId,
+              target.analysisId,
+              target.shortcode,
+              normalizedPublishedAt
+            );
+          }
+        } else if (result.status === "FAILED") {
+          const reason = typeof result.reason === "string" && result.reason.trim()
+            ? result.reason.trim().slice(0, 500)
+            : "Fast extraction did not return a verified publication timestamp.";
+          const marked = await markFastItemForHelper(item.id, req.localHelper.userId, workerId, {
+            status: "failed",
+            processed_at: new Date().toISOString(),
+            locked_at: null,
+            locked_by: null,
+            error_message: reason
+          });
+          if (!marked) throw new Error("The Reel lease changed before the failure was acknowledged.");
+          const targets = metadata.analysisTargets?.length
+            ? metadata.analysisTargets
+            : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+          for (const target of targets) {
+            await updateCompetitorReelPubRunState(
+              req.localHelper.userId,
+              target.analysisId,
+              target.shortcode,
+              { status: "failed", method: "fast", error: reason }
+            );
+          }
+        } else {
+          throw new Error("Result status must be FOUND or FAILED.");
+        }
+        changedJobs.add(item.job_id);
+        acknowledgements.push({ itemId, accepted: true });
+      } catch (error) {
+        acknowledgements.push({
+          itemId: typeof result?.itemId === "string" ? result.itemId : null,
+          accepted: false,
+          error: (error?.message || "Result was not accepted.").slice(0, 240)
+        });
+      }
+    }
+
+    for (const jobId of changedJobs) {
+      await refreshJobProgress(jobId, req.localHelper.userId);
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ acknowledgements });
   } catch (error) {
     return next(error);
   }
