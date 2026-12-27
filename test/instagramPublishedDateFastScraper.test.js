@@ -491,11 +491,20 @@ test("creator-grid fallback never accepts a timestamp belonging to a different R
   assert.match(result.reason, /creator Reels grid/);
 });
 
-test("Fast worker passes the saved creator username into the Fast scraper", () => {
+test("Render task processor reserves Fast extraction for Local Helper and keeps Slow fallback", () => {
   const source = require("node:fs").readFileSync(
     require.resolve("../services/pubRunTaskProcessor"),
     "utf8"
   );
-  assert.match(source, /scrapeInstagramPublishedDateFast\(item\.user_id, item\.normalized_url, metadata\.username\)/);
+  assert.match(source, /claimNextPendingItem\\(WORKER_ID\\)/);
+  assert.doesNotMatch(source, /claimNextPendingFastItem/);
+  assert.doesNotMatch(source, /scrapeInstagramPublishedDateFast/);
+
+  const localWorker = require("node:fs").readFileSync(
+    require.resolve("../local-helper/worker"),
+    "utf8"
+  );
+  assert.match(localWorker, /BATCH_SIZE = 5/);
+  assert.match(localWorker, /extractExactReelTimestamp\\(context, item\\.reelUrl\\)/);
 });
 
