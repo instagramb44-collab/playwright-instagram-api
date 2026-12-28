@@ -24,7 +24,7 @@ async function main() {
   } finally {
     rl.close();
   }
-  if (!/^[A-F0-9]{16}$/.test(code)) {
+  if (!/^[A-F0-9]{24}$/.test(code)) {
     throw new Error("That does not look like a valid Fast pairing code. Generate a new code in Reels Research Fast.");
   }
 
