@@ -11,7 +11,7 @@ const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender
 const FAST_EDGE_URL = (process.env.REELDATA_FAST_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/pub-run-fast").replace(/\/+$/, "");
 const SUPABASE_PUBLISHABLE_KEY = (process.env.REELDATA_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
-const CREDENTIALS_FILE = path.join(DATA_DIR, "local-helper-worker.json");
+const CREDENTIALS_FILE = path.join(DATA_DIR, "fast-helper-worker.json");
 const CHECKPOINT_FILE = path.join(DATA_DIR, "fast-results-pending.json");
 const LEASE_HEARTBEAT_MS = 30000;
 const POLL_INTERVAL_MS = 5000;
@@ -106,10 +106,11 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
 
 async function runLocalHelperWorker() {
   const credentials = readCredentials();
-  const configuredProfile = process.env.REELDATA_IG_PROFILE_DIR;
-  const testProfile = path.join(os.homedir(), "Desktop", "instagram-reel-research", ".ig-fast-profile");
-  const profileDir = configuredProfile || (fs.existsSync(testProfile)
-    ? testProfile
+  const configuredProfile = (process.env.REELDATA_IG_PROFILE_DIR || "").trim();
+  const existingConnectionProfile = path.join(os.homedir(), "Desktop", "instagram-reel-research", ".ig-fast-profile");
+  // Match connect.js profile resolution so Fast uses the exact same local Instagram session.
+  const profileDir = configuredProfile || (fs.existsSync(existingConnectionProfile)
+    ? existingConnectionProfile
     : path.join(DATA_DIR, "instagram-chrome"));
 
   fs.mkdirSync(profileDir, { recursive: true });
