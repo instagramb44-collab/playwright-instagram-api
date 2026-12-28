@@ -107,9 +107,11 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
 async function runLocalHelperWorker() {
   const credentials = readCredentials();
   const configuredProfile = (process.env.REELDATA_IG_PROFILE_DIR || "").trim();
-  // Reuse the persistent Chrome profile used by Instagram Connection by default.
-  // Never auto-select the experimental .ig-fast-profile.
-  const profileDir = configuredProfile || path.join(DATA_DIR, "instagram-chrome");
+  const existingConnectionProfile = path.join(os.homedir(), "Desktop", "instagram-reel-research", ".ig-fast-profile");
+  // Match connect.js profile resolution so Fast uses the exact same local Instagram session.
+  const profileDir = configuredProfile || (fs.existsSync(existingConnectionProfile)
+    ? existingConnectionProfile
+    : path.join(DATA_DIR, "instagram-chrome"));
 
   fs.mkdirSync(profileDir, { recursive: true });
   console.log("[Local Helper] Fast worker is running. Batch upload size: 5.");
