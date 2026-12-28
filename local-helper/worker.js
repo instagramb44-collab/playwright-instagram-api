@@ -8,6 +8,7 @@ const { extractExactReelTimestamp } = require("./fast-extractor");
 const { unprotectToken } = require("./secure-store");
 
 const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
+const FAST_EDGE_URL = (process.env.REELDATA_FAST_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/pub-run-fast").replace(/\/+$/, "");
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "local-helper-worker.json");
 const CHECKPOINT_FILE = path.join(DATA_DIR, "fast-results-pending.json");
@@ -44,8 +45,8 @@ function saveCheckpoint(items) {
   atomicWrite(CHECKPOINT_FILE, items);
 }
 
-async function apiRequest(route, token, body) {
-  const response = await fetch(API_BASE + route, {
+async function apiRequest(route, token, body, baseUrl = API_BASE) {
+  const response = await fetch(baseUrl + route, {
     method: "POST",
     headers: {
       Authorization: "Bearer " + token,
@@ -72,9 +73,10 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
   const batch = checkpoint.slice(0, BATCH_SIZE);
   try {
     const response = await apiRequest(
-      "/api/instagram/local-helper/worker/results",
+      "/?action=results",
       credentials.token,
-      { workerId: credentials.workerId, results: batch }
+      { action: "results", workerId: credentials.workerId, results: batch },
+      FAST_EDGE_URL
     );
     const accepted = new Set(
       (response.acknowledgements || [])
@@ -122,9 +124,10 @@ async function runLocalHelperWorker() {
     if (stopped || activeItems.size === 0) return;
     try {
       await apiRequest(
-        "/api/instagram/local-helper/worker/heartbeat",
+        "/?action=heartbeat",
         credentials.token,
-        { workerId: credentials.workerId, itemIds: Array.from(activeItems.keys()).slice(0, 5) }
+        { action: "heartbeat", workerId: credentials.workerId, itemIds: Array.from(activeItems.keys()).slice(0, 5) },
+        FAST_EDGE_URL
       );
     } catch (error) {
       console.warn("[Local Helper] Lease heartbeat will retry: " + error.message);
@@ -149,13 +152,14 @@ async function runLocalHelperWorker() {
       let claim;
       try {
         claim = await apiRequest(
-          "/api/instagram/local-helper/worker/claim",
+          "/?action=claim",
           credentials.token,
           {
-            workerId: credentials.workerId,
+            action: "claim", workerId: credentials.workerId,
             limit: requestedLimit,
             resumeItemIds: checkpoint.map(item => item.itemId)
-          }
+          },
+          FAST_EDGE_URL
         );
       } catch (error) {
         if (error.status === 401) throw error;
