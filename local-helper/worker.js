@@ -9,6 +9,7 @@ const { unprotectToken } = require("./secure-store");
 
 const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
 const FAST_EDGE_URL = (process.env.REELDATA_FAST_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/pub-run-fast").replace(/\/+$/, "");
+const SUPABASE_PUBLISHABLE_KEY = (process.env.REELDATA_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "local-helper-worker.json");
 const CHECKPOINT_FILE = path.join(DATA_DIR, "fast-results-pending.json");
@@ -46,10 +47,14 @@ function saveCheckpoint(items) {
 }
 
 async function apiRequest(route, token, body, baseUrl = API_BASE) {
+  if (baseUrl === FAST_EDGE_URL && !SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error("Set REELDATA_SUPABASE_PUBLISHABLE_KEY before running the Fast worker.");
+  }
   const response = await fetch(baseUrl + route, {
     method: "POST",
     headers: {
       Authorization: "Bearer " + token,
+      ...(baseUrl === FAST_EDGE_URL ? { apikey: SUPABASE_PUBLISHABLE_KEY } : {}),
       "Content-Type": "application/json"
     },
     body: JSON.stringify(body),
