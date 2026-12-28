@@ -7,7 +7,7 @@ const readline = require("node:readline/promises");
 const { stdin, stdout } = require("node:process");
 const { protectToken } = require("./secure-store");
 
-const FAST_EDGE_URL = (process.env.REELDATA_FAST_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/pub-run-fast").replace(/\\/+$/, "");
+const FAST_EDGE_URL = (process.env.REELDATA_FAST_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/pub-run-fast").replace(/\/+$/, "");
 const PUBLISHABLE_KEY = (process.env.REELDATA_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "local-helper-worker.json");
