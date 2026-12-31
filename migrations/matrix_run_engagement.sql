@@ -9,6 +9,21 @@ set search_path = public
 as $$
 declare v_item public.scraper_job_items%rowtype;
 begin
+  -- Recover work abandoned by a helper that stopped heartbeating.
+  update public.scraper_job_items i
+  set status='pending', locked_at=null, locked_by=null,
+      available_at=now(),
+      error_message='Previous Local Helper lease expired; returned to queue.'
+  where i.user_id=p_user_id
+    and i.item_type='engagement_metrics'
+    and i.status='processing'
+    and i.locked_at < now() - interval '90 seconds'
+    and exists (
+      select 1 from public.scraper_jobs j
+      where j.id=i.job_id and j.user_id=p_user_id
+        and j.job_type='matrix_run' and j.status <> 'cancelled'
+    );
+
   select i.* into v_item
   from public.scraper_job_items i
   join public.scraper_jobs j on j.id=i.job_id and j.user_id=i.user_id
