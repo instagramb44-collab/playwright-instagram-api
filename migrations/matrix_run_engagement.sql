@@ -233,7 +233,7 @@ begin
         '{}'::jsonb
       )
       on conflict(job_item_id) do update set
-        metrics=coalesce(public.scraper_results.metrics,'{}'::jsonb) || excluded.metrics,
+        metrics=coalesce(scraper_results.metrics,'{}'::jsonb) || excluded.metrics,
         extracted_data=coalesce(public.scraper_results.extracted_data,'{}'::jsonb) || excluded.extracted_data,
         username=coalesce(excluded.username,public.scraper_results.username);
 
