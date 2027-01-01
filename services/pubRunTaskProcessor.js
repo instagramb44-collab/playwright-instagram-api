@@ -7,10 +7,12 @@ const {
   scrapeInstagramPublishedDateFast,
   closePublishedDateFastBrowserSession
 } = require("./instagramPublishedDateFastScraper");
-const { updateCompetitorReelPublishedAt, updateCompetitorReelPubRunState } = require("./competitorAnalysisHistoryStore");
+const { updateCompetitorReelPublishedAt, updateCompetitorReelPubRunState, updateCompetitorReelEngagement } = require("./competitorAnalysisHistoryStore");
+const { scrapeInstagramEngagement } = require("./instagramEngagementScraper");
 const {
   claimNextPendingItem,
   claimNextPendingFastItem,
+  claimNextPendingMatrixItem,
   markItem,
   saveScraperResult,
   fetchJob,
@@ -18,6 +20,7 @@ const {
   refreshJobProgress,
   recoverExpiredItemLocks,
   recoverExpiredFastItemLocks,
+  recoverExpiredMatrixItemLocks,
   getNextQueueWakeDelayMs
 } = require("./scraperTaskStore");
 
@@ -35,6 +38,89 @@ function shouldRetry(error, attemptCount, maxAttempts) {
   if (attemptCount >= maxAttempts) return false;
   const status = Number.isInteger(error?.status) ? error.status : 0;
   return status === 429 || status >= 500 || status === 0;
+}
+
+async function processClaimedMatrixItem(item) {
+  try {
+    const job = await fetchJob(item.job_id, item.user_id);
+    if (!job || job.status === "cancelled") {
+      await markItem(item.id, {
+        status: "skipped",
+        processed_at: new Date().toISOString(),
+        locked_at: null,
+        locked_by: null,
+        error_message: "Task was cancelled before this Reel started."
+      });
+      return;
+    }
+
+    const metadata = job.request_metadata?.item_metadata?.[item.normalized_url];
+    if (!metadata?.username || !metadata?.shortcode || !metadata?.analysisId) {
+      throw new Error("The saved Matrix Run task is missing Reel details.");
+    }
+    if (!job.started_at) {
+      await updateJob(job.id, job.user_id, {
+        status: "processing",
+        started_at: new Date().toISOString()
+      });
+    }
+
+    // Matrix uses the same Render Chromium capacity as publication-date extraction.
+    // Close idle date contexts before launching the Matrix browser.
+    await closePublishedDateBrowserSession();
+    await closePublishedDateFastBrowserSession();
+
+    const result = await scrapeInstagramEngagement(
+      item.user_id,
+      item.normalized_url,
+      metadata.shortcode
+    );
+    const targets = metadata.analysisTargets?.length
+      ? metadata.analysisTargets
+      : [{ analysisId: metadata.analysisId, shortcode: metadata.shortcode }];
+
+    for (const target of targets) {
+      await updateCompetitorReelEngagement(
+        item.user_id,
+        target.analysisId,
+        target.shortcode,
+        result
+      );
+    }
+
+    await markItem(item.id, {
+      status: "completed",
+      processed_at: new Date().toISOString(),
+      locked_at: null,
+      locked_by: null,
+      error_message: null
+    });
+  } catch (error) {
+    const retry = shouldRetry(error, item.attempt_count, item.max_attempts);
+    const message = (error?.message || "Matrix Run failed.").slice(0, 500);
+    await markItem(item.id, {
+      status: retry ? "pending" : "failed",
+      available_at: retry
+        ? new Date(Date.now() + retryDelayMs(item.attempt_count)).toISOString()
+        : new Date().toISOString(),
+      processed_at: retry ? null : new Date().toISOString(),
+      locked_at: null,
+      locked_by: null,
+      error_message: message
+    });
+    console.warn("[Matrix Run] Reel task item failed", {
+      jobId: item.job_id,
+      itemId: item.id,
+      attempt: item.attempt_count,
+      willRetry: retry,
+      code: error?.code || null,
+      status: error?.status || null
+    });
+  } finally {
+    await refreshJobProgress(item.job_id, item.user_id).catch(error => {
+      console.error("[Matrix Run] Unable to refresh task progress:", error.message);
+    });
+  }
 }
 
 async function processClaimedItem(item) {
@@ -211,15 +297,21 @@ async function drainPubRunQueue() {
   try {
     await recoverExpiredItemLocks(5);
     await recoverExpiredFastItemLocks(5);
+    await recoverExpiredMatrixItemLocks(5);
 
     // Deliberately sequential: Fast and Slow share one Chromium slot.
     // Fast items are preferred; only an explicit fallback changes an item
     // to published_date so the unchanged Slow scraper can process it.
     while (true) {
       const item = await claimNextPendingFastItem(WORKER_ID) ||
+        await claimNextPendingMatrixItem(WORKER_ID) ||
         await claimNextPendingItem(WORKER_ID);
       if (!item) break;
-      await processClaimedItem(item);
+      if (item.item_type === "matrix_engagement") {
+        await processClaimedMatrixItem(item);
+      } else {
+        await processClaimedItem(item);
+      }
     }
 
     const nextWakeDelay = await getNextQueueWakeDelayMs();

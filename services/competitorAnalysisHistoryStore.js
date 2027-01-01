@@ -201,6 +201,42 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
   });
 }
 
+async function updateCompetitorReelEngagement(userId, historyId, shortcode, metrics = {}) {
+  const target = typeof shortcode === "string" ? shortcode.trim() : "";
+  if (!target) {
+    const error = new Error("A Reel shortcode is required for Matrix Run.");
+    error.status = 400;
+    throw error;
+  }
+
+  const args = {
+    p_user_id: userId,
+    p_analysis_id: historyId,
+    p_shortcode: target,
+    p_likes: Number.isSafeInteger(metrics.likes) && metrics.likes >= 0 ? metrics.likes : null,
+    p_comments: Number.isSafeInteger(metrics.comments) && metrics.comments >= 0 ? metrics.comments : null,
+    p_shares: Number.isSafeInteger(metrics.shares) && metrics.shares >= 0 ? metrics.shares : null,
+    p_status: "completed",
+    p_error: null
+  };
+
+  // The database function locks the owning history row and patches only the
+  // three engagement fields plus Matrix status. Published Date, Followers,
+  // Views, and all unrelated Reel fields remain untouched.
+  const result = await platformRequest("rpc/reeldata_update_matrix_engagement", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(args)
+  });
+
+  if (!result || Number(result.updatedCount) < 1) {
+    const error = new Error("Reel was not found in this competitor analysis.");
+    error.status = 404;
+    throw error;
+  }
+  return result;
+}
+
 async function failStaleCompetitorAnalyses(olderThanMinutes = 10) {
   const minutes = Number.isFinite(olderThanMinutes)
     ? Math.min(60, Math.max(5, Math.floor(olderThanMinutes)))
@@ -230,5 +266,6 @@ module.exports = {
   fetchCompetitorAnalysisHistory,
   fetchCompetitorAnalysisById,
   updateCompetitorReelPublishedAt,
-  updateCompetitorReelPubRunState
+  updateCompetitorReelPubRunState,
+  updateCompetitorReelEngagement
 };

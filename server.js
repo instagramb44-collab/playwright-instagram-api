@@ -21,9 +21,11 @@ const { createLookupSession, getOwnedSession, closeLookupSession, attachReelLook
 const {
   createPubRunTask,
   createPubRunFastTask,
+  createMatrixRunTask,
   fetchTaskForUser,
   fetchRecentTasksForUser,
   fetchRecentFastTasksForUser,
+  fetchRecentMatrixTasksForUser,
   fetchRecentResearchTasksForUser,
   prepareFastTaskSlowFallback,
   cancelTask
@@ -221,6 +223,58 @@ app.post("/api/tasks/pub-run-fast", requireSupabaseUser, async (req, res, next) 
   }
 });
 
+// Matrix Run uses the existing Render worker and the same durable task tables.
+// It extracts engagement metrics only; publication dates and views are untouched.
+app.post("/api/tasks/matrix-run", requireSupabaseUser, async (req, res, next) => {
+  try {
+    const submittedItems = req.body?.items;
+    if (!Array.isArray(submittedItems) || submittedItems.length === 0) {
+      return res.status(400).json({ error: "Select at least one Reel to run Matrix Run." });
+    }
+    if (submittedItems.length > 100) {
+      return res.status(400).json({ error: "Maximum 100 Reels allowed per Matrix Run task." });
+    }
+
+    const items = [];
+    for (const submitted of submittedItems) {
+      const parsed = typeof submitted?.reelUrl === "string"
+        ? validateReelUrl(submitted.reelUrl)
+        : null;
+      const username = typeof submitted?.username === "string"
+        ? submitted.username.trim().replace(/^@+/, "")
+        : "";
+      const analysisId = typeof submitted?.analysisId === "string"
+        ? submitted.analysisId.trim()
+        : "";
+      if (
+        !parsed ||
+        !/^[A-Za-z0-9._]{1,30}$/.test(username) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(analysisId)
+      ) {
+        return res.status(400).json({
+          error: "One or more selected Reels have invalid URL, username, or analysis details.",
+          code: "INVALID_MATRIX_RUN_ITEM"
+        });
+      }
+      items.push({
+        inputUrl: submitted.reelUrl,
+        normalizedUrl: parsed.normalizedUrl,
+        username,
+        shortcode: parsed.shortcode,
+        analysisId
+      });
+    }
+
+    const job = await createMatrixRunTask(req.user.id, items);
+    const task = await fetchTaskForUser(job.id, req.user.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(202).json(task);
+    wakePubRunTaskProcessor();
+  } catch (error) {
+    return next(error);
+  }
+});
+
 // Convert only failed Fast items to the existing Slow queue, preserving their
 // item IDs so the eventual scraper_results upsert does not create a second row.
 app.post("/api/tasks/pub-run-fast/:taskId/run-failed-using-slow", requireSupabaseUser, async (req, res, next) => {
@@ -248,7 +302,7 @@ app.post("/api/tasks/pub-run-fast/:taskId/run-failed-using-slow", requireSupabas
 app.get("/api/tasks", requireSupabaseUser, async (req, res, next) => {
   try {
     const type = typeof req.query.type === "string" ? req.query.type : "pub_run";
-    if (!["pub_run", "pub_run_fast", "pub_run_all"].includes(type)) {
+    if (!["pub_run", "pub_run_fast", "pub_run_all", "matrix_run"].includes(type)) {
       return res.status(400).json({ error: "Unsupported task type." });
     }
     const requestedLimit = Number.parseInt(req.query.limit, 10);
@@ -257,7 +311,9 @@ app.get("/api/tasks", requireSupabaseUser, async (req, res, next) => {
       : 20;
     const tasks = type === "pub_run_fast"
       ? await fetchRecentFastTasksForUser(req.user.id, limit)
-      : type === "pub_run_all"
+      : type === "matrix_run"
+        ? await fetchRecentMatrixTasksForUser(req.user.id, limit)
+        : type === "pub_run_all"
         ? await fetchRecentResearchTasksForUser(req.user.id, limit)
         : await fetchRecentTasksForUser(req.user.id, limit);
     res.setHeader("Cache-Control", "no-store");
