@@ -39,6 +39,8 @@ jobs:
             services/scraperTaskStore.js \
             services/pubRunTaskProcessor.js \
             services/instagramPublishedDateFastScraper.js \
+            services/instagramEngagementScraper.js \
+            test/instagramEngagementScraper.test.js \
             test/instagramPublishedDateFastScraper.test.js
           do
             node --check "$file"
