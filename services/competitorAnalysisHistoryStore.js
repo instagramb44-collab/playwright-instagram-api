@@ -201,6 +201,46 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
   });
 }
 
+async function updateCompetitorReelEngagement(userId, historyId, shortcode, metrics = {}) {
+  const history = await fetchCompetitorAnalysisById(userId, historyId);
+  if (!history) {
+    const error = new Error("Competitor analysis not found.");
+    error.status = 404;
+    throw error;
+  }
+  const reels = Array.isArray(history.reels_data) ? history.reels_data : [];
+  const target = typeof shortcode === "string" ? shortcode.trim() : "";
+  const index = reels.findIndex(reel => {
+    if (!reel || typeof reel !== "object") return false;
+    const candidates = [reel.shortcode, reel.reelShortcode, reel.reel_shortcode,
+      reel.reelUrl, reel.reel_url, reel.url, reel.permalink];
+    return candidates.some(value => {
+      if (typeof value !== "string") return false;
+      if (value === target) return true;
+      try {
+        const url = new URL(value);
+        return url.pathname.match(/\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i)?.[1] === target;
+      } catch { return false; }
+    });
+  });
+  if (index < 0) {
+    const error = new Error("Reel was not found in this competitor analysis.");
+    error.status = 404;
+    throw error;
+  }
+  const patch = {};
+  for (const key of ["likes", "comments", "shares"]) {
+    const value = metrics[key];
+    if (Number.isSafeInteger(value) && value >= 0) patch[key] = value;
+  }
+  if (!Object.keys(patch).length) return reels[index];
+  const updatedReels = reels.map((reel, reelIndex) =>
+    reelIndex === index ? { ...reel, ...patch } : reel
+  );
+  await updateCompetitorAnalysisHistory(userId, historyId, { reels_data: updatedReels });
+  return updatedReels[index];
+}
+
 async function failStaleCompetitorAnalyses(olderThanMinutes = 10) {
   const minutes = Number.isFinite(olderThanMinutes)
     ? Math.min(60, Math.max(5, Math.floor(olderThanMinutes)))
@@ -230,5 +270,6 @@ module.exports = {
   fetchCompetitorAnalysisHistory,
   fetchCompetitorAnalysisById,
   updateCompetitorReelPublishedAt,
-  updateCompetitorReelPubRunState
+  updateCompetitorReelPubRunState,
+  updateCompetitorReelEngagement
 };
