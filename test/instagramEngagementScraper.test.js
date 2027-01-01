@@ -6,6 +6,7 @@ const {
   extractMetricsFromExactObject,
   toCount
 } = require("../services/instagramEngagementScraper");
+const { parseInstagramJsonResponseText } = require("../services/instagramResponseParser");
 
 test("finds only the exact requested Reel shortcode", () => {
   const payload = {
@@ -44,4 +45,32 @@ test("normalizes only non-negative integer counts", () => {
   assert.equal(toCount(-1), null);
   assert.equal(toCount("1.5"), null);
   assert.equal(toCount(""), null);
+});
+
+
+test("parses anti-JSON-prefixed Instagram response bodies", () => {
+  const payload = { data: { shortcode: "DgExact123", like_count: 321 } };
+  const source = "for (;;);" + JSON.stringify(payload);
+  assert.deepEqual(parseInstagramJsonResponseText(source), payload);
+});
+
+test("parses Instagram JSON wrapped in a JavaScript assignment", () => {
+  const payload = {
+    data: {
+      shortcode: "DgExact123",
+      like_count: 321,
+      nested: { text: "brace characters { } inside a string" }
+    }
+  };
+  const source = "window.__additionalDataLoaded(" + JSON.stringify(payload) + ");";
+  const parsed = parseInstagramJsonResponseText(source);
+  assert.deepEqual(parsed, payload);
+  const exact = findExactReelObjects(parsed, "DgExact123");
+  assert.equal(exact.length, 1);
+  assert.equal(exact[0].like_count, 321);
+});
+
+test("rejects malformed or empty Instagram response bodies", () => {
+  assert.equal(parseInstagramJsonResponseText(""), null);
+  assert.equal(parseInstagramJsonResponseText("not-json-or-an-object"), null);
 });
