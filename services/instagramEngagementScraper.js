@@ -4,7 +4,9 @@ const { acquireBrowserSlot } = require("./browserCapacity");
 
 const NAVIGATION_TIMEOUT_MS = 60000;
 const PAGE_WAIT_MS = 12000;
-const MAX_RESPONSE_BYTES = 15000000;
+const MAX_RESPONSE_BYTES = 1500000;
+const MAX_RESPONSE_TASKS = 40;
+const MAX_CONCURRENT_RESPONSE_READS = 3;
 
 function getShortcode(object) {
   return object?.code || object?.shortcode || object?.short_code || null;
@@ -119,20 +121,64 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
       reducedMotion: "reduce"
     });
     page = await context.newPage();
+    // Match the memory protections used by the existing Published Date scraper.
+    // Matrix only needs Instagram's document/API data, not Reel video or images.
+    if (typeof page.route === "function") {
+      await page.route("**/*", route => {
+        const resourceType = route.request().resourceType();
+        if (["image", "media", "font"].includes(resourceType)) {
+          return route.abort();
+        }
+        return route.continue();
+      });
+    }
+
+    const responseBodyReadWaiters = [];
+    let activeResponseBodyReads = 0;
+    const acquireResponseBodyReadSlot = async () => {
+      if (activeResponseBodyReads >= MAX_CONCURRENT_RESPONSE_READS) {
+        await new Promise(resolve => responseBodyReadWaiters.push(resolve));
+      } else {
+        activeResponseBodyReads += 1;
+      }
+    };
+    const releaseResponseBodyReadSlot = () => {
+      const nextWaiter = responseBodyReadWaiters.shift();
+      if (nextWaiter) nextWaiter();
+      else activeResponseBodyReads -= 1;
+    };
+
     page.on("response", response => {
+      // Bound both the number of response handlers and simultaneous body buffers.
+      if (responseTasks.length >= MAX_RESPONSE_TASKS) return;
       const task = (async () => {
         try {
-          const responseUrl = response.url();
-          if (!responseUrl.includes("instagram.com") || !/(graphql|api\/v1|media|reel)/i.test(responseUrl)) return;
-          const headers = response.headers();
-          if (!/json|javascript|text\/plain/i.test(headers["content-type"] || "")) return;
-          const body = await response.text();
+          const responseUrl = new URL(response.url());
+          const hostname = responseUrl.hostname.toLowerCase();
+          if (hostname !== "instagram.com" && hostname !== "www.instagram.com" && !hostname.endsWith(".instagram.com")) return;
+          const request = response.request();
+          if (!["document", "fetch", "xhr"].includes(request.resourceType())) return;
+          if (!/(graphql|api\\.v1|media|reel)/i.test(responseUrl.pathname)) return;
+
+          const headers = await response.allHeaders().catch(() => ({}));
+          const contentType = String(headers["content-type"] || "").split(";")[0];
+          if (!/json|javascript|text\\/plain/i.test(contentType)) return;
+          const declaredLength = Number(headers["content-length"] || 0);
+          if (declaredLength > MAX_RESPONSE_BYTES) return;
+
+          await acquireResponseBodyReadSlot();
+          let body;
+          try {
+            body = await response.text();
+          } finally {
+            releaseResponseBodyReadSlot();
+          }
           if (!body || body.length > MAX_RESPONSE_BYTES) return;
           let payload;
           try { payload = JSON.parse(body); } catch { return; }
           findExactReelObjects(payload, expectedShortcode, exactObjects);
         } catch {
-          // Ignore unrelated or unreadable Instagram responses.
+          // Ignore unrelated, oversized, or unreadable Instagram responses.
         }
       })();
       responseTasks.push(task);
