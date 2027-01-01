@@ -13,6 +13,7 @@ on:
       - feature/supabase-instagram-sessions
       - fix/pub-run-restore-pr19-date-fallback
       - fix/platform-auth-sessions-ownership
+      - recovery/december-16-2026
 
 jobs:
   test:
