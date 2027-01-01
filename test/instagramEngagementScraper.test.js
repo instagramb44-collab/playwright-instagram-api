@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 
 const {
   findExactReelObjects,
+  findExactReelObjectsInTexts,
   extractMetricsFromExactObject,
   toCount
 } = require("../services/instagramEngagementScraper");
@@ -73,4 +74,31 @@ test("parses Instagram JSON wrapped in a JavaScript assignment", () => {
 test("rejects malformed or empty Instagram response bodies", () => {
   assert.equal(parseInstagramJsonResponseText(""), null);
   assert.equal(parseInstagramJsonResponseText("not-json-or-an-object"), null);
+});
+
+
+test("finds the requested Reel in direct-page embedded script JSON", () => {
+  const scripts = [
+    "window.__otherData = " + JSON.stringify({ shortcode: "DgOther456", like_count: 999 }) + ";",
+    "window.__additionalDataLoaded(" + JSON.stringify({
+      data: {
+        shortcode: "DgExact123",
+        like_count: 456,
+        edge_media_to_parent_comment: { count: 12 },
+        share_count: 34
+      }
+    }) + ");"
+  ];
+  const matches = findExactReelObjectsInTexts(scripts, "DgExact123");
+  assert.equal(matches.length, 1);
+  assert.deepEqual(extractMetricsFromExactObject(matches[0]), {
+    likes: 456, comments: 12, shares: 34
+  });
+});
+
+test("ignores embedded script data for a different Reel", () => {
+  const scripts = [
+    JSON.stringify({ shortcode: "DgOther456", like_count: 999 })
+  ];
+  assert.deepEqual(findExactReelObjectsInTexts(scripts, "DgExact123"), []);
 });
