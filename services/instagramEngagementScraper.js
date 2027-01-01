@@ -8,6 +8,8 @@ const PAGE_WAIT_MS = 12000;
 const MAX_RESPONSE_BYTES = 1500000;
 const MAX_RESPONSE_TASKS = 40;
 const MAX_CONCURRENT_RESPONSE_READS = 3;
+const MAX_EMBEDDED_SCRIPT_COUNT = 20;
+const MAX_EMBEDDED_TOTAL_BYTES = 3000000;
 
 function getShortcode(object) {
   return object?.code || object?.shortcode || object?.short_code || null;
@@ -26,6 +28,19 @@ function findExactReelObjects(data, shortcode, matches = [], depth = 0) {
     if (value && typeof value === "object") {
       findExactReelObjects(value, shortcode, matches, depth + 1);
     }
+  }
+  return matches;
+}
+
+function findExactReelObjectsInTexts(texts, shortcode) {
+  const matches = [];
+  let totalBytes = 0;
+  for (const text of (Array.isArray(texts) ? texts : []).slice(0, MAX_EMBEDDED_SCRIPT_COUNT)) {
+    if (typeof text !== "string" || !text.includes(shortcode)) continue;
+    totalBytes += Buffer.byteLength(text, "utf8");
+    if (totalBytes > MAX_EMBEDDED_TOTAL_BYTES) break;
+    const payload = parseInstagramJsonResponseText(text);
+    if (payload) findExactReelObjects(payload, shortcode, matches);
   }
   return matches;
 }
@@ -189,6 +204,30 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
     await page.waitForTimeout(PAGE_WAIT_MS);
     await Promise.allSettled(responseTasks);
 
+    // Instagram sometimes embeds the requested Reel's structured data in inline
+    // page scripts instead of returning it through a separately captured API response.
+    // Read only bounded script text containing the requested shortcode.
+    const embeddedTexts = await page.evaluate(({ shortcode, maxScripts, maxTotalBytes }) => {
+      const scripts = Array.from(document.scripts);
+      const selected = [];
+      let totalBytes = 0;
+      for (const script of scripts) {
+        const text = script.textContent || "";
+        if (!text.includes(shortcode)) continue;
+        const byteLength = new TextEncoder().encode(text).length;
+        if (byteLength > 1500000 || totalBytes + byteLength > maxTotalBytes) continue;
+        selected.push(text);
+        totalBytes += byteLength;
+        if (selected.length >= maxScripts) break;
+      }
+      return selected;
+    }, {
+      shortcode: expectedShortcode,
+      maxScripts: MAX_EMBEDDED_SCRIPT_COUNT,
+      maxTotalBytes: MAX_EMBEDDED_TOTAL_BYTES
+    }).catch(() => []);
+    exactObjects.push(...findExactReelObjectsInTexts(embeddedTexts, expectedShortcode));
+
     const metrics = { likes: null, comments: null, shares: null };
     for (const object of exactObjects) {
       const candidate = extractMetricsFromExactObject(object);
@@ -225,6 +264,7 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
 module.exports = {
   scrapeInstagramEngagement,
   findExactReelObjects,
+  findExactReelObjectsInTexts,
   extractMetricsFromExactObject,
   toCount
 };
