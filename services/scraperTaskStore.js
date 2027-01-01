@@ -257,6 +257,95 @@ async function createPubRunFastTask(userId, items) {
   return job;
 }
 
+async function createMatrixRunTask(userId, items) {
+  if (!userId || !Array.isArray(items) || items.length === 0) {
+    throw new Error("A verified user and at least one Matrix Run item are required.");
+  }
+  const platforms = await platformRequest("scraper_platforms?" + queryString({
+    select: "id", platform_key: "eq.instagram", enabled: "eq.true", limit: "1"
+  }));
+  const platformId = platforms[0]?.id;
+  if (!platformId) {
+    const error = new Error("Instagram scraping is currently disabled.");
+    error.status = 503;
+    throw error;
+  }
+
+  const itemMetadata = {};
+  const uniqueItems = [];
+  const seenUrls = new Set();
+  for (const item of items) {
+    if (!itemMetadata[item.normalizedUrl]) {
+      itemMetadata[item.normalizedUrl] = {
+        username: item.username,
+        shortcode: item.shortcode,
+        analysisId: item.analysisId,
+        analysisTargets: [],
+        taskType: "matrix_run",
+        extractionSource: "RENDER"
+      };
+    }
+    const targets = itemMetadata[item.normalizedUrl].analysisTargets;
+    if (!targets.some(target => target.analysisId === item.analysisId && target.shortcode === item.shortcode)) {
+      targets.push({ analysisId: item.analysisId, shortcode: item.shortcode });
+    }
+    if (!seenUrls.has(item.normalizedUrl)) {
+      seenUrls.add(item.normalizedUrl);
+      uniqueItems.push(item);
+    }
+  }
+
+  const createdJobs = await platformRequest("scraper_jobs?select=id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,created_at,started_at,completed_at", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify([{
+      user_id: userId,
+      platform_id: platformId,
+      job_type: "matrix_run",
+      status: "queued",
+      total_items: uniqueItems.length,
+      request_metadata: {
+        task_type: "matrix_run",
+        source: "reels_research",
+        item_metadata: itemMetadata
+      }
+    }])
+  });
+  const job = createdJobs[0];
+  if (!job?.id) {
+    const error = new Error("Unable to create the Matrix Run task.");
+    error.status = 502;
+    throw error;
+  }
+  try {
+    await platformRequest("scraper_job_items", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(uniqueItems.map(item => ({
+        job_id: job.id,
+        user_id: userId,
+        input_url: item.inputUrl,
+        normalized_url: item.normalizedUrl,
+        item_type: "matrix_engagement",
+        status: "pending",
+        max_attempts: 2
+      })))
+    });
+  } catch (error) {
+    await platformRequest("scraper_jobs?id=eq." + encodeURIComponent(job.id) + "&user_id=eq." + encodeURIComponent(userId), {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        status: "failed",
+        error_message: "Unable to create Matrix Run task items.",
+        completed_at: new Date().toISOString()
+      })
+    }).catch(() => {});
+    throw error;
+  }
+  return job;
+}
+
 async function fetchJob(jobId, userId) {
   const rows = await platformRequest("scraper_jobs?" + queryString({
     select: "id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,error_message,created_at,started_at,completed_at",
@@ -289,7 +378,7 @@ async function fetchJobResults(jobId, userId) {
 
 async function fetchTaskForUser(jobId, userId) {
   const job = await fetchJob(jobId, userId);
-  if (!job || !["pub_run", "pub_run_fast"].includes(job.job_type)) return null;
+  if (!job || !["pub_run", "pub_run_fast", "matrix_run"].includes(job.job_type)) return null;
   const [items, results] = await Promise.all([
     fetchJobItems(jobId, userId),
     fetchJobResults(jobId, userId)
@@ -334,6 +423,46 @@ async function fetchRecentResearchTasksForUser(userId, limit = 20) {
     limit: String(Math.min(50, Math.max(1, limit)))
   }));
   return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
+}
+
+async function fetchRecentMatrixTasksForUser(userId, limit = 20) {
+  const jobs = await platformRequest("scraper_jobs?" + queryString({
+    select: "id,user_id,platform_id,job_type,status,total_items,completed_items,failed_items,request_metadata,error_message,created_at,started_at,completed_at",
+    user_id: "eq." + userId,
+    job_type: "eq.matrix_run",
+    order: "created_at.desc",
+    limit: String(Math.min(50, Math.max(1, limit)))
+  }));
+  return Promise.all(jobs.map(job => fetchTaskForUser(job.id, userId)));
+}
+
+async function claimNextPendingMatrixItem(workerId) {
+  const candidates = await platformRequest("scraper_job_items?" + queryString({
+    select: "id,job_id,user_id,input_url,normalized_url,item_type,attempt_count,max_attempts",
+    status: "eq.pending",
+    item_type: "eq.matrix_engagement",
+    available_at: "lte." + new Date().toISOString(),
+    order: "created_at.asc",
+    limit: "1"
+  }));
+  const candidate = candidates[0];
+  if (!candidate) return null;
+  const claimed = await platformRequest("scraper_job_items?" + queryString({
+    id: "eq." + candidate.id,
+    status: "eq.pending",
+    item_type: "eq.matrix_engagement"
+  }), {
+    method: "PATCH",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      status: "processing",
+      attempt_count: candidate.attempt_count + 1,
+      locked_at: new Date().toISOString(),
+      locked_by: workerId,
+      error_message: null
+    })
+  });
+  return claimed[0] || null;
 }
 
 async function claimNextPendingFastItem(workerId) {
@@ -548,6 +677,27 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
   return expired.length;
 }
 
+async function recoverExpiredMatrixItemLocks(olderThanMinutes = 5) {
+  const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
+  const expired = await platformRequest("scraper_job_items?" + queryString({
+    select: "id,job_id,user_id",
+    status: "eq.processing",
+    item_type: "eq.matrix_engagement",
+    locked_at: "lt." + cutoff
+  }));
+  for (const item of expired) {
+    await markItem(item.id, {
+      status: "failed",
+      processed_at: new Date().toISOString(),
+      locked_at: null,
+      locked_by: null,
+      error_message: "The Render Matrix worker stopped before this Reel finished. Retry Matrix Run when ready."
+    });
+    await refreshJobProgress(item.job_id, item.user_id);
+  }
+  return expired.length;
+}
+
 async function prepareFastTaskSlowFallback(jobId, userId) {
   const job = await fetchJob(jobId, userId);
   if (!job || job.job_type !== "pub_run_fast") return null;
@@ -617,7 +767,7 @@ async function getNextQueueWakeDelayMs() {
     platformRequest("scraper_job_items?" + queryString({
       select: "available_at",
       status: "eq.pending",
-      item_type: "in.(published_date,published_date_fast)",
+      item_type: "in.(published_date,published_date_fast,matrix_engagement)",
       order: "available_at.asc",
       limit: "1"
     })),
@@ -643,7 +793,7 @@ async function getNextQueueWakeDelayMs() {
 
 async function cancelTask(jobId, userId) {
   const job = await fetchJob(jobId, userId);
-  if (!job || !["pub_run", "pub_run_fast"].includes(job.job_type)) return null;
+  if (!job || !["pub_run", "pub_run_fast", "matrix_run"].includes(job.job_type)) return null;
   if (["completed", "partially_completed", "failed", "cancelled"].includes(job.status)) {
     return fetchTaskForUser(jobId, userId);
   }
