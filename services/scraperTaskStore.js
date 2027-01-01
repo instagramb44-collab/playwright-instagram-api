@@ -680,18 +680,22 @@ async function recoverExpiredFastItemLocks(olderThanMinutes = 5) {
 async function recoverExpiredMatrixItemLocks(olderThanMinutes = 5) {
   const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000).toISOString();
   const expired = await platformRequest("scraper_job_items?" + queryString({
-    select: "id,job_id,user_id",
+    select: "id,job_id,user_id,attempt_count,max_attempts",
     status: "eq.processing",
     item_type: "eq.matrix_engagement",
     locked_at: "lt." + cutoff
   }));
   for (const item of expired) {
+    const canRetry = Number(item.attempt_count || 0) < Number(item.max_attempts || 1);
     await markItem(item.id, {
-      status: "failed",
-      processed_at: new Date().toISOString(),
+      status: canRetry ? "pending" : "failed",
+      available_at: new Date().toISOString(),
+      processed_at: canRetry ? null : new Date().toISOString(),
       locked_at: null,
       locked_by: null,
-      error_message: "The Render Matrix worker stopped before this Reel finished. Retry Matrix Run when ready."
+      error_message: canRetry
+        ? "The Render Matrix worker restarted before this Reel finished. The Reel has been returned to the queue."
+        : "The Render Matrix worker stopped before this Reel finished and the retry limit was reached."
     });
     await refreshJobProgress(item.job_id, item.user_id);
   }
