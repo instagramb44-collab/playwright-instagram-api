@@ -5,14 +5,16 @@ const path = require("node:path");
 const os = require("node:os");
 const { chromium } = require("playwright");
 const { extractExactReelTimestamp } = require("./fast-extractor");
+const { extractExactReelEngagement } = require("./matrix-extractor");
 const { unprotectToken } = require("./secure-store");
 
-const API_BASE = (process.env.REELDATA_API_URL || "https://reeldata-api.onrender.com").replace(/\/+$/, "");
 const FAST_EDGE_URL = (process.env.REELDATA_FAST_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/pub-run-fast").replace(/\/+$/, "");
+const MATRIX_EDGE_URL = (process.env.REELDATA_MATRIX_EDGE_URL || "https://idsvtzsravxgxpotkfzc.supabase.co/functions/v1/matrix-run").replace(/\/+$/, "");
 const SUPABASE_PUBLISHABLE_KEY = (process.env.REELDATA_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || "").trim();
 const DATA_DIR = path.join(os.homedir(), ".reeldata");
 const CREDENTIALS_FILE = path.join(DATA_DIR, "fast-helper-worker.json");
-const CHECKPOINT_FILE = path.join(DATA_DIR, "fast-results-pending.json");
+const FAST_CHECKPOINT_FILE = path.join(DATA_DIR, "fast-results-pending.json");
+const MATRIX_CHECKPOINT_FILE = path.join(DATA_DIR, "matrix-results-pending.json");
 const LEASE_HEARTBEAT_MS = 30000;
 const POLL_INTERVAL_MS = 5000;
 const BATCH_SIZE = 5;
@@ -37,24 +39,15 @@ function readCredentials() {
   return { token: unprotectToken(value.encryptedToken), workerId: value.workerId };
 }
 
-function readCheckpoint() {
-  const value = readJson(CHECKPOINT_FILE, []);
-  return Array.isArray(value) ? value : [];
-}
-
-function saveCheckpoint(items) {
-  atomicWrite(CHECKPOINT_FILE, items);
-}
-
-async function apiRequest(route, token, body, baseUrl = API_BASE) {
-  if (baseUrl === FAST_EDGE_URL && !SUPABASE_PUBLISHABLE_KEY) {
-    throw new Error("Set REELDATA_SUPABASE_PUBLISHABLE_KEY before running the Fast worker.");
+async function apiRequest(route, token, body, baseUrl) {
+  if ((baseUrl === FAST_EDGE_URL || baseUrl === MATRIX_EDGE_URL) && !SUPABASE_PUBLISHABLE_KEY) {
+    throw new Error("Set REELDATA_SUPABASE_PUBLISHABLE_KEY before running the Local Helper.");
   }
   const response = await fetch(baseUrl + route, {
     method: "POST",
     headers: {
       Authorization: "Bearer " + token,
-      ...(baseUrl === FAST_EDGE_URL ? { apikey: SUPABASE_PUBLISHABLE_KEY } : {}),
+      ...(baseUrl === FAST_EDGE_URL || baseUrl === MATRIX_EDGE_URL ? { apikey: SUPABASE_PUBLISHABLE_KEY } : {}),
       "Content-Type": "application/json"
     },
     body: JSON.stringify(body),
@@ -73,7 +66,7 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function uploadReadyBatch(credentials, checkpoint, activeItems) {
+async function uploadReadyBatch(queue, credentials, checkpoint, activeItems) {
   if (!checkpoint.length) return true;
   const batch = checkpoint.slice(0, BATCH_SIZE);
   try {
@@ -81,7 +74,7 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
       "/?action=results",
       credentials.token,
       { action: "results", workerId: credentials.workerId, results: batch },
-      FAST_EDGE_URL
+      queue.url
     );
     const accepted = new Set(
       (response.acknowledgements || [])
@@ -89,32 +82,144 @@ async function uploadReadyBatch(credentials, checkpoint, activeItems) {
         .map(item => item.itemId)
     );
     if (!accepted.size) {
-      console.warn("[Local Helper] No results were acknowledged; keeping the local checkpoint.");
+      console.warn("[Local Helper] " + queue.label + ": no results were acknowledged; keeping the local checkpoint.");
       return false;
     }
     const remaining = checkpoint.filter(item => !accepted.has(item.itemId));
-    saveCheckpoint(remaining);
+    atomicWrite(queue.checkpointFile, remaining);
     for (const itemId of accepted) activeItems.delete(itemId);
-    console.log("[Local Helper] SaaS acknowledged " + accepted.size + " of " + batch.length + " result(s).");
+    console.log("[Local Helper] " + queue.label + ": SaaS acknowledged " + accepted.size + " of " + batch.length + " result(s).");
     return remaining.length === 0;
   } catch (error) {
-    if (error.status === 401) throw error;
-    console.warn("[Local Helper] Batch upload will retry: " + error.message);
+    if (error.status === 401 || error.status === 403) throw error;
+    console.warn("[Local Helper] " + queue.label + " batch upload will retry: " + error.message);
     return false;
   }
 }
+
+async function processQueueOnce(queue, credentials, context, activeItems) {
+  let checkpoint = readJson(queue.checkpointFile, []);
+  if (!Array.isArray(checkpoint)) checkpoint = [];
+  for (const saved of checkpoint) activeItems.set(saved.itemId, true);
+
+  if (checkpoint.length >= BATCH_SIZE) {
+    const uploaded = await uploadReadyBatch(queue, credentials, checkpoint, activeItems);
+    if (!uploaded) return false;
+    checkpoint = readJson(queue.checkpointFile, []);
+  }
+
+  const requestedLimit = Math.max(1, BATCH_SIZE - checkpoint.length);
+  let claim;
+  try {
+    claim = await apiRequest(
+      "/?action=claim",
+      credentials.token,
+      {
+        action: "claim",
+        workerId: credentials.workerId,
+        limit: requestedLimit,
+        resumeItemIds: checkpoint.map(item => item.itemId)
+      },
+      queue.url
+    );
+    queue.unavailableLogged = false;
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) throw error;
+    if (queue === matrixQueue && error.status === 404) {
+      if (!queue.unavailableLogged) {
+        console.warn("[Local Helper] Matrix Run endpoint is not deployed yet; Fast Pub Run remains available.");
+        queue.unavailableLogged = true;
+      }
+      return false;
+    }
+    console.warn("[Local Helper] " + queue.label + " queue request will retry: " + error.message);
+    return false;
+  }
+
+  const items = Array.isArray(claim.items) ? claim.items : [];
+  if (!items.length) {
+    if (checkpoint.length) {
+      const uploaded = await uploadReadyBatch(queue, credentials, checkpoint, activeItems);
+      return uploaded && false;
+    }
+    return false;
+  }
+
+  for (const item of items) {
+    activeItems.set(item.itemId, true);
+    console.log("[Local Helper] " + queue.label + ": extracting " + item.shortcode + " (@" + item.username + ")");
+    const extracted = await queue.extractor(context, item.reelUrl);
+    const outcome = {
+      itemId: item.itemId,
+      shortcode: item.shortcode,
+      status: extracted.status,
+      ...(queue.name === "fast" && extracted.publishedAt ? { publishedAt: extracted.publishedAt } : {}),
+      ...(queue.name === "matrix" ? {
+        likes: extracted.likes ?? null,
+        comments: extracted.comments ?? null,
+        shares: extracted.shares ?? null
+      } : {}),
+      ...(extracted.reason ? { reason: extracted.reason } : {})
+    };
+
+    checkpoint = readJson(queue.checkpointFile, []);
+    if (!Array.isArray(checkpoint)) checkpoint = [];
+    checkpoint.push(outcome);
+    atomicWrite(queue.checkpointFile, checkpoint);
+
+    if (outcome.status === "FOUND") {
+      if (queue.name === "fast") {
+        console.log("[Local Helper] Fast Pub Run FOUND " + outcome.publishedAt);
+      } else {
+        console.log("[Local Helper] Matrix Run FOUND likes=" + outcome.likes + " comments=" + outcome.comments + " shares=" + outcome.shares);
+      }
+    } else {
+      console.log("[Local Helper] " + queue.label + " FAILED " + (outcome.reason || "No verified data."));
+    }
+
+    if (checkpoint.length >= BATCH_SIZE) {
+      const uploaded = await uploadReadyBatch(queue, credentials, checkpoint, activeItems);
+      if (!uploaded) break;
+      checkpoint = readJson(queue.checkpointFile, []);
+    }
+  }
+
+  if (items.length < requestedLimit) {
+    checkpoint = readJson(queue.checkpointFile, []);
+    if (Array.isArray(checkpoint) && checkpoint.length) {
+      await uploadReadyBatch(queue, credentials, checkpoint, activeItems);
+    }
+  }
+  return true;
+}
+
+const fastQueue = {
+  name: "fast",
+  label: "Fast Pub Run",
+  url: FAST_EDGE_URL,
+  checkpointFile: FAST_CHECKPOINT_FILE,
+  extractor: extractExactReelTimestamp,
+  unavailableLogged: false
+};
+const matrixQueue = {
+  name: "matrix",
+  label: "Matrix Run",
+  url: MATRIX_EDGE_URL,
+  checkpointFile: MATRIX_CHECKPOINT_FILE,
+  extractor: extractExactReelEngagement,
+  unavailableLogged: false
+};
 
 async function runLocalHelperWorker() {
   const credentials = readCredentials();
   const configuredProfile = (process.env.REELDATA_IG_PROFILE_DIR || "").trim();
   const existingConnectionProfile = path.join(os.homedir(), "Desktop", "instagram-reel-research", ".ig-fast-profile");
-  // Match connect.js profile resolution so Fast uses the exact same local Instagram session.
   const profileDir = configuredProfile || (fs.existsSync(existingConnectionProfile)
     ? existingConnectionProfile
     : path.join(DATA_DIR, "instagram-chrome"));
 
   fs.mkdirSync(profileDir, { recursive: true });
-  console.log("[Local Helper] Fast worker is running. Batch upload size: 5.");
+  console.log("[Local Helper] Fast Pub Run and Matrix Run worker is running. Batch upload size: 5.");
   console.log("[Local Helper] Chrome profile: " + profileDir);
 
   const context = await chromium.launchPersistentContext(profileDir, {
@@ -124,99 +229,54 @@ async function runLocalHelperWorker() {
     args: ["--no-first-run"]
   });
 
-  const activeItems = new Map();
+  const activeFastItems = new Map();
+  const activeMatrixItems = new Map();
   let stopped = false;
   const heartbeat = setInterval(async () => {
-    if (stopped || activeItems.size === 0) return;
-    try {
-      await apiRequest(
-        "/?action=heartbeat",
-        credentials.token,
-        { action: "heartbeat", workerId: credentials.workerId, itemIds: Array.from(activeItems.keys()).slice(0, 5) },
-        FAST_EDGE_URL
-      );
-    } catch (error) {
-      console.warn("[Local Helper] Lease heartbeat will retry: " + error.message);
+    if (stopped) return;
+    for (const [queue, activeItems] of [
+      [fastQueue, activeFastItems],
+      [matrixQueue, activeMatrixItems]
+    ]) {
+      if (!activeItems.size) continue;
+      try {
+        await apiRequest(
+          "/?action=heartbeat",
+          credentials.token,
+          {
+            action: "heartbeat",
+            workerId: credentials.workerId,
+            itemIds: Array.from(activeItems.keys()).slice(0, BATCH_SIZE)
+          },
+          queue.url
+        );
+      } catch (error) {
+        if (error.status === 401 || error.status === 403) {
+          console.error("[Local Helper] " + queue.label + " heartbeat rejected: " + error.message);
+        } else {
+          console.warn("[Local Helper] " + queue.label + " heartbeat will retry: " + error.message);
+        }
+      }
     }
   }, LEASE_HEARTBEAT_MS);
 
   try {
+    let matrixFirst = false;
     while (true) {
-      let checkpoint = readCheckpoint();
-      for (const saved of checkpoint) activeItems.set(saved.itemId, true);
-
-      if (checkpoint.length >= BATCH_SIZE) {
-        const uploaded = await uploadReadyBatch(credentials, checkpoint, activeItems);
-        if (!uploaded) {
-          await sleep(POLL_INTERVAL_MS);
-          continue;
-        }
-        checkpoint = readCheckpoint();
+      const queues = matrixFirst ? [
+        [matrixQueue, activeMatrixItems],
+        [fastQueue, activeFastItems]
+      ] : [
+        [fastQueue, activeFastItems],
+        [matrixQueue, activeMatrixItems]
+      ];
+      matrixFirst = !matrixFirst;
+      let didWork = false;
+      for (const [queue, activeItems] of queues) {
+        const worked = await processQueueOnce(queue, credentials, context, activeItems);
+        didWork = worked || didWork;
       }
-
-      const requestedLimit = Math.max(1, BATCH_SIZE - checkpoint.length);
-      let claim;
-      try {
-        claim = await apiRequest(
-          "/?action=claim",
-          credentials.token,
-          {
-            action: "claim", workerId: credentials.workerId,
-            limit: requestedLimit,
-            resumeItemIds: checkpoint.map(item => item.itemId)
-          },
-          FAST_EDGE_URL
-        );
-      } catch (error) {
-        if (error.status === 401) throw error;
-        console.warn("[Local Helper] Cannot reach ReelData; local checkpoints are safe. " + error.message);
-        await sleep(POLL_INTERVAL_MS);
-        continue;
-      }
-
-      const items = Array.isArray(claim.items) ? claim.items : [];
-      if (!items.length) {
-        if (checkpoint.length) {
-          const uploaded = await uploadReadyBatch(credentials, checkpoint, activeItems);
-          if (!uploaded) await sleep(POLL_INTERVAL_MS);
-        } else {
-          await sleep(POLL_INTERVAL_MS);
-        }
-        continue;
-      }
-
-      for (const item of items) {
-        activeItems.set(item.itemId, true);
-        console.log("[Local Helper] Extracting " + item.shortcode + " (" + item.username + ")");
-        const extracted = await extractExactReelTimestamp(context, item.reelUrl);
-        const outcome = {
-          itemId: item.itemId,
-          shortcode: item.shortcode,
-          status: extracted.status,
-          ...(extracted.publishedAt ? { publishedAt: extracted.publishedAt } : {}),
-          ...(extracted.reason ? { reason: extracted.reason } : {})
-        };
-        checkpoint = readCheckpoint();
-        checkpoint.push(outcome);
-        saveCheckpoint(checkpoint);
-
-        if (outcome.status === "FOUND") {
-          console.log("[Local Helper] FOUND " + outcome.publishedAt);
-        } else {
-          console.log("[Local Helper] FAILED " + (outcome.reason || "No verified timestamp."));
-        }
-
-        if (checkpoint.length >= BATCH_SIZE) {
-          const uploaded = await uploadReadyBatch(credentials, checkpoint, activeItems);
-          if (!uploaded) break;
-          checkpoint = readCheckpoint();
-        }
-      }
-
-      // If the queue returned fewer than five items, send the final partial batch.
-      if (items.length < requestedLimit && checkpoint.length) {
-        await uploadReadyBatch(credentials, checkpoint, activeItems);
-      }
+      if (!didWork) await sleep(POLL_INTERVAL_MS);
     }
   } finally {
     stopped = true;
@@ -232,4 +292,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runLocalHelperWorker };
+module.exports = { runLocalHelperWorker, processQueueOnce };

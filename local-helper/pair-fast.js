@@ -52,9 +52,9 @@ async function main() {
   }, null, 2), { mode: 0o600 });
   fs.renameSync(temporary, CREDENTIALS_FILE);
 
-  console.log("[Local Helper] Fast-only pairing successful.");
+  console.log("[Local Helper] Pairing successful for Fast Pub Run and Matrix Run.");
   console.log("[Local Helper] Instagram Connection was not changed and no cookies/session data were transferred.");
-  console.log("[Local Helper] Next command: node local-helper\\worker.js");
+  console.log("[Local Helper] Start the shared Fast Pub Run and Matrix Run worker: node local-helper\\worker.js");
 }
 
 if (require.main === module) {
