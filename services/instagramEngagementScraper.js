@@ -1,6 +1,7 @@
 const { chromium } = require("playwright");
 const { loadStorageState } = require("./instagramConnectionStore");
 const { acquireBrowserSlot } = require("./browserCapacity");
+const { parseInstagramJsonResponseText } = require("./instagramResponseParser");
 
 const NAVIGATION_TIMEOUT_MS = 60000;
 const PAGE_WAIT_MS = 12000;
@@ -174,8 +175,8 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
             releaseResponseBodyReadSlot();
           }
           if (!body || body.length > MAX_RESPONSE_BYTES) return;
-          let payload;
-          try { payload = JSON.parse(body); } catch { return; }
+          const payload = parseInstagramJsonResponseText(body);
+          if (!payload) return;
           findExactReelObjects(payload, expectedShortcode, exactObjects);
         } catch {
           // Ignore unrelated, oversized, or unreadable Instagram responses.
