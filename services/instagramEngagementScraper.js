@@ -158,11 +158,11 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
           if (hostname !== "instagram.com" && hostname !== "www.instagram.com" && !hostname.endsWith(".instagram.com")) return;
           const request = response.request();
           if (!["document", "fetch", "xhr"].includes(request.resourceType())) return;
-          if (!/(graphql|api\\.v1|media|reel)/i.test(responseUrl.pathname)) return;
+          if (!/(graphql|api\.v1|media|reel)/i.test(responseUrl.pathname)) return;
 
           const headers = await response.allHeaders().catch(() => ({}));
           const contentType = String(headers["content-type"] || "").split(";")[0];
-          if (!/json|javascript|text\\/plain/i.test(contentType)) return;
+          if (!/json|javascript|text\/plain/i.test(contentType)) return;
           const declaredLength = Number(headers["content-length"] || 0);
           if (declaredLength > MAX_RESPONSE_BYTES) return;
 
