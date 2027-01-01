@@ -202,43 +202,39 @@ async function updateCompetitorReelPublishedAt(userId, historyId, shortcode, pub
 }
 
 async function updateCompetitorReelEngagement(userId, historyId, shortcode, metrics = {}) {
-  const history = await fetchCompetitorAnalysisById(userId, historyId);
-  if (!history) {
-    const error = new Error("Competitor analysis not found.");
-    error.status = 404;
+  const target = typeof shortcode === "string" ? shortcode.trim() : "";
+  if (!target) {
+    const error = new Error("A Reel shortcode is required for Matrix Run.");
+    error.status = 400;
     throw error;
   }
-  const reels = Array.isArray(history.reels_data) ? history.reels_data : [];
-  const target = typeof shortcode === "string" ? shortcode.trim() : "";
-  const index = reels.findIndex(reel => {
-    if (!reel || typeof reel !== "object") return false;
-    const candidates = [reel.shortcode, reel.reelShortcode, reel.reel_shortcode,
-      reel.reelUrl, reel.reel_url, reel.url, reel.permalink];
-    return candidates.some(value => {
-      if (typeof value !== "string") return false;
-      if (value === target) return true;
-      try {
-        const url = new URL(value);
-        return url.pathname.match(/\/(?:reel|reels|p)\/([A-Za-z0-9_-]+)/i)?.[1] === target;
-      } catch { return false; }
-    });
+
+  const args = {
+    p_user_id: userId,
+    p_analysis_id: historyId,
+    p_shortcode: target,
+    p_likes: Number.isSafeInteger(metrics.likes) && metrics.likes >= 0 ? metrics.likes : null,
+    p_comments: Number.isSafeInteger(metrics.comments) && metrics.comments >= 0 ? metrics.comments : null,
+    p_shares: Number.isSafeInteger(metrics.shares) && metrics.shares >= 0 ? metrics.shares : null,
+    p_status: "completed",
+    p_error: null
+  };
+
+  // The database function locks the owning history row and patches only the
+  // three engagement fields plus Matrix status. Published Date, Followers,
+  // Views, and all unrelated Reel fields remain untouched.
+  const result = await platformRequest("rpc/reeldata_update_matrix_engagement", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(args)
   });
-  if (index < 0) {
+
+  if (!result || Number(result.updatedCount) < 1) {
     const error = new Error("Reel was not found in this competitor analysis.");
     error.status = 404;
     throw error;
   }
-  const patch = {};
-  for (const key of ["likes", "comments", "shares"]) {
-    const value = metrics[key];
-    if (Number.isSafeInteger(value) && value >= 0) patch[key] = value;
-  }
-  if (!Object.keys(patch).length) return reels[index];
-  const updatedReels = reels.map((reel, reelIndex) =>
-    reelIndex === index ? { ...reel, ...patch } : reel
-  );
-  await updateCompetitorAnalysisHistory(userId, historyId, { reels_data: updatedReels });
-  return updatedReels[index];
+  return result;
 }
 
 async function failStaleCompetitorAnalyses(olderThanMinutes = 10) {
