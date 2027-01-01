@@ -13,7 +13,7 @@ create or replace function public.reeldata_update_matrix_engagement(
 returns jsonb
 language plpgsql
 security definer
-set search_path = public, pg_temp
+set search_path = ''
 as $function$
 declare
   v_reels jsonb;
@@ -27,7 +27,7 @@ begin
       using errcode = '22023';
   end if;
 
-  if p_status not in ('completed', 'failed') then
+  if p_status is null or p_status not in ('completed', 'failed') then
     raise exception 'Matrix engagement status must be completed or failed'
       using errcode = '22023';
   end if;
