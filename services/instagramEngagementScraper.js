@@ -30,6 +30,21 @@ function findExactReelObjects(data, shortcode, matches = [], depth = 0) {
   return matches;
 }
 
+function findExactReelObjectsInScriptContents(scriptContents, shortcode) {
+  const matches = [];
+  if (!Array.isArray(scriptContents)) return matches;
+  let inspectedBytes = 0;
+  for (const scriptText of scriptContents.slice(0, 80)) {
+    if (typeof scriptText !== "string" || !scriptText.trim()) continue;
+    const bytes = Buffer.byteLength(scriptText, "utf8");
+    if (bytes > MAX_RESPONSE_BYTES || inspectedBytes + bytes > 3000000) continue;
+    inspectedBytes += bytes;
+    const payload = parseInstagramJsonResponseText(scriptText);
+    if (payload) findExactReelObjects(payload, shortcode, matches);
+  }
+  return matches;
+}
+
 function toCount(value) {
   if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
     return Number.isSafeInteger(value) ? value : Math.floor(value);
@@ -187,6 +202,27 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
 
     await page.goto(reelUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
     await page.waitForTimeout(PAGE_WAIT_MS);
+
+    // Some Instagram page versions embed the exact Reel payload in script
+    // elements instead of returning it through a JSON/XHR endpoint. Inspect
+    // only bounded script text from this directly opened Reel page.
+    const embeddedScriptContents = await page.locator("script").evaluateAll(scripts => {
+      const result = [];
+      let totalLength = 0;
+      for (const script of scripts.slice(0, 80)) {
+        const content = script.textContent || "";
+        if (!content || content.length > 1500000 || totalLength + content.length > 3000000) continue;
+        result.push(content);
+        totalLength += content.length;
+      }
+      return result;
+    }).catch(() => []);
+    const embeddedExactObjects = findExactReelObjectsInScriptContents(
+      embeddedScriptContents,
+      expectedShortcode
+    );
+    if (embeddedExactObjects.length) exactObjects.push(...embeddedExactObjects);
+
     await Promise.allSettled(responseTasks);
 
     const metrics = { likes: null, comments: null, shares: null };
@@ -225,6 +261,7 @@ async function scrapeInstagramEngagement(userId, reelUrl, expectedShortcode) {
 module.exports = {
   scrapeInstagramEngagement,
   findExactReelObjects,
+  findExactReelObjectsInScriptContents,
   extractMetricsFromExactObject,
   toCount
 };
