@@ -774,7 +774,7 @@ async function getNextQueueWakeDelayMs() {
     platformRequest("scraper_job_items?" + queryString({
       select: "locked_at",
       status: "eq.processing",
-      item_type: "in.(published_date,published_date_fast)",
+      item_type: "in.(published_date,published_date_fast,matrix_engagement)",
       order: "locked_at.asc",
       limit: "1"
     }))
@@ -820,12 +820,15 @@ async function cancelTask(jobId, userId) {
 module.exports = {
   createPubRunTask,
   createPubRunFastTask,
+  createMatrixRunTask,
   fetchTaskForUser,
   fetchRecentTasksForUser,
   fetchRecentFastTasksForUser,
+  fetchRecentMatrixTasksForUser,
   fetchRecentResearchTasksForUser,
   claimNextPendingItem,
   claimNextPendingFastItem,
+  claimNextPendingMatrixItem,
   markItem,
   saveScraperResult,
   fetchJob,
@@ -833,6 +836,7 @@ module.exports = {
   refreshJobProgress,
   recoverExpiredItemLocks,
   recoverExpiredFastItemLocks,
+  recoverExpiredMatrixItemLocks,
   prepareFastTaskSlowFallback,
   getNextQueueWakeDelayMs,
   cancelTask
